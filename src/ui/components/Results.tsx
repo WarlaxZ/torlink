@@ -265,6 +265,7 @@ export function Results({ reccConfig, fetchImpl }: ResultsProps) {
     omdbApiKey,
     cachedHashes,
     refreshCachedHashes,
+    openSubtitleSearch,
   } = useStore();
   const [previewOn, setPreviewOn] = useState(true);
   const debridLabel = debridProvider ? getDebridProvider(debridProvider).label : undefined;
@@ -819,6 +820,7 @@ export function Results({ reccConfig, fetchImpl }: ResultsProps) {
       else if (input === "v" && detail && playSection) openStream(detail);
       else if (input === "y" && detail) copyResultMagnet(detail);
       else if (input === "i" && detail) openImdbFor(detail.name);
+      else if (input === "u" && detail) openSubtitleSearch(detail.name);
       else if (input === "b" && detail && canFavourite(detail)) toggleFavourite(favInput(detail));
       else if (input === "e" && detail)
         fetchAndExportTorrent({ id: detail.infoHash, name: detail.name, magnet: detail.magnet });

@@ -4731,3 +4731,140 @@ describe("POST /api/add-torrent — a .torrent dropped onto the browser", () => 
     expect(res.status).toBe(401);
   });
 });
+
+describe("subtitle routes", () => {
+  const NO_QUERY = new URLSearchParams();
+  const withConfig = (over: Partial<typeof defaultConfig>) => async () => ({ ...defaultConfig, ...over });
+  const NO_ENV = ["TORLINK_SUBTITLE_KEY", "TORLINK_SUBTITLE_USER", "TORLINK_SUBTITLE_PASSWORD"];
+  beforeEach(() => NO_ENV.forEach((k) => vi.stubEnv(k, "")));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("search works with no key at all (keyless), passing an empty key through", async () => {
+    const searchSubtitlesImpl = vi.fn(async () => ({
+      ok: true as const,
+      hits: [{ id: "https://subs5.strem.io/x/file/1", filename: "Kepler.S02E04", language: "en", label: "English" }],
+    }));
+    const res = await handleWebApi(
+      deps({ loadConfigImpl: withConfig({}), searchSubtitlesImpl }),
+      "POST",
+      "/api/subtitles/search",
+      NO_QUERY,
+      undefined,
+      JSON.stringify({ title: "Kepler", season: 2, episode: 4 }),
+    );
+    expect(searchSubtitlesImpl).toHaveBeenCalledWith({ title: "Kepler", season: 2, episode: 4 }, "");
+    expect(res.json).toMatchObject({ status: "ok", hits: [{ id: "https://subs5.strem.io/x/file/1" }] });
+  });
+
+  it("search passes the configured key through for the fallback", async () => {
+    const searchSubtitlesImpl = vi.fn(async () => ({ ok: true as const, hits: [] }));
+    await handleWebApi(
+      deps({ loadConfigImpl: withConfig({ subtitleApiKey: "KEY" }), searchSubtitlesImpl }),
+      "POST",
+      "/api/subtitles/search",
+      NO_QUERY,
+      undefined,
+      JSON.stringify({ title: "Kepler" }),
+    );
+    expect(searchSubtitlesImpl).toHaveBeenCalledWith({ title: "Kepler" }, "KEY");
+  });
+
+  it("search reports an upstream failure as status error", async () => {
+    const searchSubtitlesImpl = vi.fn(async () => ({ ok: false as const, error: "Couldn't reach the subtitle service" }));
+    const res = await handleWebApi(
+      deps({ loadConfigImpl: withConfig({}), searchSubtitlesImpl }),
+      "POST",
+      "/api/subtitles/search",
+      NO_QUERY,
+      undefined,
+      JSON.stringify({ title: "Kepler" }),
+    );
+    expect(res.json).toEqual({ status: "error", error: "Couldn't reach the subtitle service" });
+  });
+
+  it("search rejects a missing title", async () => {
+    const res = await handleWebApi(deps(), "POST", "/api/subtitles/search", NO_QUERY, undefined, "{}");
+    expect(res.status).toBe(400);
+  });
+
+  it("download relays the resolver's refusal as an error status, not a JSON 200", async () => {
+    const resolveSubtitleDownloadImpl = vi.fn(async () => ({
+      ok: false as const,
+      status: 400,
+      error: "downloading from OpenSubtitles needs an account",
+    }));
+    const res = await handleWebApi(
+      deps({ loadConfigImpl: withConfig({ subtitleApiKey: "KEY" }), resolveSubtitleDownloadImpl }),
+      "GET",
+      "/api/subtitles/download",
+      new URLSearchParams({ id: "111" }),
+      undefined,
+      "",
+    );
+    expect(resolveSubtitleDownloadImpl).toHaveBeenCalledWith("111", "KEY", null);
+    expect(res.status).toBe(400);
+    expect(res.json).toMatchObject({ error: expect.stringContaining("account") });
+  });
+
+  it("download hands the resolver the key and login from config", async () => {
+    const resolveSubtitleDownloadImpl = vi.fn(async () => ({ ok: false as const, status: 404, error: "subtitle not found" }));
+    const res = await handleWebApi(
+      deps({
+        loadConfigImpl: withConfig({ subtitleApiKey: "KEY", subtitleUsername: "u", subtitlePassword: "p" }),
+        resolveSubtitleDownloadImpl,
+      }),
+      "GET",
+      "/api/subtitles/download",
+      new URLSearchParams({ id: "111" }),
+      undefined,
+      "",
+    );
+    expect(resolveSubtitleDownloadImpl).toHaveBeenCalledWith("111", "KEY", { username: "u", password: "p" });
+    expect(res.status).toBe(404);
+  });
+
+  it("download converts the fetched SRT to WebVTT", async () => {
+    const res = await handleWebApi(
+      deps({
+        loadConfigImpl: withConfig({}),
+        resolveSubtitleDownloadImpl: async () => ({ ok: true as const, url: "https://subs5.strem.io/a/file/1" }),
+        fetchSubtitleBytesImpl: async () => ({
+          ok: true as const,
+          bytes: new TextEncoder().encode("1\n00:00:01,000 --> 00:00:02,000\nHello\n"),
+        }),
+      }),
+      "GET",
+      "/api/subtitles/download",
+      new URLSearchParams({ id: "https://subs5.strem.io/a/file/1" }),
+      undefined,
+      "",
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers?.["Content-Type"]).toContain("text/vtt");
+    expect(res.text).toContain("WEBVTT");
+    expect(res.text).toContain("00:00:01.000 --> 00:00:02.000");
+  });
+
+  it("download maps an oversized subtitle to 413 and other failures to 502", async () => {
+    const run = async (error: string) =>
+      handleWebApi(
+        deps({
+          loadConfigImpl: withConfig({}),
+          resolveSubtitleDownloadImpl: async () => ({ ok: true as const, url: "https://subs5.strem.io/a/file/1" }),
+          fetchSubtitleBytesImpl: async () => ({ ok: false as const, error }),
+        }),
+        "GET",
+        "/api/subtitles/download",
+        new URLSearchParams({ id: "x" }),
+        undefined,
+        "",
+      );
+    expect((await run("subtitle too large")).status).toBe(413);
+    expect((await run("could not fetch subtitle")).status).toBe(502);
+  });
+
+  it("download requires an id", async () => {
+    const res = await handleWebApi(deps(), "GET", "/api/subtitles/download", NO_QUERY, undefined, "");
+    expect(res.status).toBe(400);
+  });
+});

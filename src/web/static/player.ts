@@ -52,12 +52,25 @@ import {
   castSubtitleIndex,
   type CastControl,
 } from "./castModel";
+import {
+  clearResumePosition,
+  loadResumePosition,
+  saveResumePosition,
+} from "./resumePosition";
+import {
+  shouldOfferSubtitleSearch,
+  subtitleQueryFor,
+  subtitleReleaseNameFor,
+  subtitleResultRows,
+  subtitleSearchNotice,
+} from "./subtitleSearchModel";
 import type {
   CastDevicesResponse,
   CastStatusResponse,
   LibraryRequest,
   StreamFilesResponse,
   StreamInfoResponse,
+  SubtitleSearchResponse,
 } from "../wire";
 
 const el = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -69,9 +82,314 @@ const stage = el<HTMLDivElement>("stage");
 const actions = el<HTMLDivElement>("actions");
 const notice = el<HTMLParagraphElement>("notice");
 const episodes = el<HTMLDivElement>("episodes");
+const subtitleResults = el<HTMLDivElement>("subtitle-results");
 const NOTICE_MS = 4000;
 
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+
+// ---- resume position --------------------------------------------------------
+//
+// The browser player is the one torlink actually controls, so it is the one
+// that can remember where the user left off and resume to it. The decision
+// logic lives in resumePosition.ts (pure, tested); this is the wiring — which
+// events save, and when the saved position is applied to a freshly mounted
+// element.
+//
+// Two halves must both be known before a resume can happen: the <video>
+// element (created after .info answers) and the file's stable identity
+// (infoHash + filename, from .files, which lands in parallel). Whichever
+// arrives second calls `applyResume`, which seeks if there is a position to
+// resume to. A cold-opened link with no .files simply never resumes, which is
+// the honest answer — there is no stable key without the infoHash.
+
+/** The <video> currently on screen, so a resume can be applied to it. */
+let resumeVideo: HTMLVideoElement | null = null;
+/** The file's stable identity, from .files. Empty until it lands. */
+let resumeIdentity: { infoHash: string; filename: string } | null = null;
+/** True once a resume has been attempted for the current element. */
+let resumeApplied = false;
+/** The last time a position was saved, so timeupdate does not write every frame. */
+let lastSaveAt = 0;
+const RESUME_SAVE_INTERVAL_MS = 5_000;
+
+/** Save the current position, throttled. Called from timeupdate. */
+function saveCurrentPosition(video: HTMLVideoElement): void {
+  if (!resumeIdentity) return;
+  const now = Date.now();
+  if (now - lastSaveAt < RESUME_SAVE_INTERVAL_MS) return;
+  lastSaveAt = now;
+  saveResumePosition(
+    resumeIdentity.infoHash,
+    resumeIdentity.filename,
+    video.currentTime,
+    video.duration || 0,
+    now,
+  );
+}
+
+/**
+ * Apply a remembered position to a freshly mounted element, if there is one.
+ *
+ * Called when the second of {video, identity} becomes known. The seek is
+ * deferred to `loadedmetadata` when the duration is not yet available, because
+ * setting currentTime before the element knows its length can be dropped by
+ * some browsers. A position that `loadResumePosition` reports as null means
+ * "start from the beginning", which is the default and needs no action.
+ */
+function applyResume(video: HTMLVideoElement): void {
+  if (resumeApplied || !resumeIdentity) return;
+  resumeApplied = true;
+  const target = loadResumePosition(
+    resumeIdentity.infoHash,
+    resumeIdentity.filename,
+    Date.now(),
+  );
+  if (target === null) return;
+  const seek = (): void => {
+    // A second element may have taken the stage since this was scheduled;
+    // only seek the one that is still on screen.
+    if (resumeVideo !== video) return;
+    video.currentTime = target;
+  };
+  if (video.readyState >= 1 && Number.isFinite(video.duration)) {
+    seek();
+  } else {
+    video.addEventListener("loadedmetadata", seek, { once: true });
+  }
+}
+
+/** Both halves known now: try to resume. */
+function maybeApplyResume(): void {
+  if (resumeVideo) applyResume(resumeVideo);
+}
+
+// A page that is hidden or closed mid-playback saves its position one last
+// time, so the five-second throttle does not lose the final stretch. `pagehide`
+// fires on close and on bfcache entry; `visibilitychange` covers a tab that is
+// backgrounded for a long time. Both are best-effort and silent.
+function saveOnLeave(): void {
+  if (resumeVideo && resumeIdentity && !Number.isNaN(resumeVideo.currentTime)) {
+    saveResumePosition(
+      resumeIdentity.infoHash,
+      resumeIdentity.filename,
+      resumeVideo.currentTime,
+      resumeVideo.duration || 0,
+      Date.now(),
+    );
+  }
+}
+window.addEventListener("pagehide", saveOnLeave);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") saveOnLeave();
+});
+
+// ---- subtitle search --------------------------------------------------------
+//
+// A file that ships no subtitles of its own can still be searched for some,
+// (keyless, via the server), unless the server turns the feature off. The decision logic lives in
+// subtitleSearchModel.ts (pure, tested); this is the wiring — when the button
+// appears, what the search sends, and how a picked result becomes a <track>.
+//
+// The whole feature is gated on the bearer token, for the reason recordPlayed
+// is: a cold-opened player link (a phone handed a URL) holds the session
+// capability but not the server's token, and /api/subtitles/* needs the token
+// to reach the server's subtitle search. Without a token there is no button,
+// which is the honest answer — the page cannot search what it cannot reach.
+
+/** Whether the server offers subtitle search. Fetched best-effort. */
+let subtitlesConfigured = false;
+/** The release name, from .files — what the search query is parsed from. */
+let subtitleReleaseName = "";
+/** Whether the current file has renderable sibling subtitles, from .info. */
+let subtitleHasRenderable = true;
+/** The <video> a picked subtitle is attached to. */
+let subtitleVideo: HTMLVideoElement | null = null;
+/** Set once .info has decided the file plays in the browser (a video will exist). */
+let subtitleStageReady = false;
+/** The <track> and blob URL of the last searched-for subtitle, replaced on the next pick. */
+let searchedTrack: { el: HTMLTrackElement; url: string } | null = null;
+/** True once the "Find subtitles" button has been added, so the two callers
+ *  (.info and .files, which land in either order) do not add it twice. */
+let subtitleButtonOffered = false;
+
+/**
+ * Fetch /api/sources to learn whether subtitle search is configured.
+ *
+ * Best-effort and silent: a failure (offline, no token, an older server) leaves
+ * the flag false, which hides the button. That is the right degradation — a
+ * page that cannot confirm the feature is on should not offer it.
+ */
+async function fetchSubtitlesConfigured(): Promise<void> {
+  const token = readStoredToken();
+  if (!token) return; // no token, no /api/ access, no button
+  try {
+    const res = await fetch("/api/sources", { headers: authHeadersFor(token) });
+    if (!res.ok) return;
+    const body = (await res.json()) as { subtitlesConfigured?: boolean };
+    subtitlesConfigured = body.subtitlesConfigured === true;
+    // This may be the last of the three facts the button needs (the other two
+    // came from .info and .files, which may have landed first). Offer now; the
+    // latch in maybeOfferSubtitleSearch makes this safe to call from any of the
+    // three callers.
+    maybeOfferSubtitleSearch();
+  } catch {
+    /* offline or an older server: the button stays hidden */
+  }
+}
+
+/**
+ * Render the subtitle search results, or a notice when there are none.
+ *
+ * A list of buttons, one per hit; the English hit is marked and floated to the
+ * top (the model already sorted it first). Clicking one downloads the WebVTT
+ * through the server and attaches it as a <track> on the current video.
+ */
+function renderSubtitleResults(response: SubtitleSearchResponse): void {
+  const rows = subtitleResultRows(response);
+  if (rows === null) {
+    // No list: a no-key, an error, or an empty result. Say which, and clear any
+    // previous list so a second search does not stack under the first.
+    subtitleResults.replaceChildren();
+    const p = document.createElement("p");
+    p.className = "subtitle-results-heading";
+    p.textContent = subtitleSearchNotice(response);
+    subtitleResults.append(p);
+    subtitleResults.hidden = false;
+    return;
+  }
+  const nodes: HTMLElement[] = [];
+  const heading = document.createElement("p");
+  heading.className = "subtitle-results-heading";
+  heading.textContent = "subtitles found";
+  nodes.push(heading);
+  for (const row of rows) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = row.preferred ? "subtitle-row is-preferred" : "subtitle-row";
+    if (row.preferred) {
+      const badge = document.createElement("span");
+      badge.className = "subtitle-badge";
+      badge.textContent = "recommended";
+      b.append(badge);
+    }
+    b.append(document.createTextNode(row.label));
+    if (row.filename) {
+      // The release the subtitle was made for: what tells two "English" rows
+      // apart, so it is shown, not hidden in a tooltip. textContent, as ever.
+      const detail = document.createElement("span");
+      detail.className = "subtitle-detail";
+      detail.textContent = row.filename;
+      b.append(detail);
+    }
+    b.title = row.filename;
+    b.addEventListener("click", () => {
+      void attachSubtitle(row.id, row.label, row.language);
+    });
+    nodes.push(b);
+  }
+  subtitleResults.replaceChildren(...nodes);
+  subtitleResults.hidden = false;
+}
+
+/**
+ * Download one subtitle as WebVTT and attach it as a <track>.
+ *
+ * The download goes through the server (/api/subtitles/download?id=…), which
+ * fetches the subtitle and converts SRT to WebVTT — the browser never sees the
+ * upstream URL and never talks to the subtitle provider directly. On
+ * success the track is added to the current video and selected, so the user
+ * sees the subtitles immediately rather than hunting for them in the menu.
+ */
+async function attachSubtitle(id: string, label: string, language: string): Promise<void> {
+  const token = readStoredToken();
+  if (!token) return;
+  showNotice(`Loading ${label} subtitles…`);
+  try {
+    const res = await fetch(`/api/subtitles/download?id=${encodeURIComponent(id)}`, {
+      headers: authHeadersFor(token),
+    });
+    if (!res.ok) {
+      const body = (await res.json().catch(() => null)) as { error?: string } | null;
+      showNotice(body?.error ?? "Could not load that subtitle.", { persist: true });
+      return;
+    }
+    const vtt = await res.text();
+    const blob = new Blob([vtt], { type: "text/vtt" });
+    const url = URL.createObjectURL(blob);
+    if (subtitleVideo) {
+      const track = document.createElement("track");
+      track.kind = "subtitles";
+      track.src = url;
+      track.label = label;
+      track.srclang = language;
+      // Picking a second result replaces the first rather than stacking two sets
+      // of captions on screen. Only the previous SEARCHED track goes: the file's
+      // own subtitle tracks are the user's to switch in the video menu.
+      if (searchedTrack) {
+        searchedTrack.el.remove();
+        URL.revokeObjectURL(searchedTrack.url);
+      }
+      subtitleVideo.append(track);
+      searchedTrack = { el: track, url };
+      // Select the new track so the subtitles appear at once.
+      track.track.mode = "showing";
+      hideNotice();
+    } else {
+      URL.revokeObjectURL(url);
+    }
+  } catch {
+    showNotice("Could not load that subtitle.", { persist: true });
+  }
+}
+
+/**
+ * Offer the "Find subtitles" button, when the conditions are met.
+ *
+ * Called from BOTH the .info handler and the .files handler, because the
+ * decision needs facts from both and they land in either order. The
+ * `subtitleButtonOffered` latch makes it idempotent: whichever caller runs
+ * second finds the button already there and does nothing. A page where one of
+ * the two never lands (offline, a 401) simply never offers the button, which
+ * is the honest answer.
+ */
+function maybeOfferSubtitleSearch(): void {
+  if (subtitleButtonOffered) return;
+  // Not until .info has said whether the file plays here and has subtitles of its own.
+  if (!subtitleStageReady) return;
+  if (!shouldOfferSubtitleSearch(subtitlesConfigured, subtitleHasRenderable, subtitleReleaseName)) {
+    return;
+  }
+  subtitleButtonOffered = true;
+  const b = button("Find subtitles", () => {
+    void runSubtitleSearch();
+  });
+  actions.append(b);
+}
+
+/** Run the search and render the answer. */
+async function runSubtitleSearch(): Promise<void> {
+  const token = readStoredToken();
+  if (!token) return;
+  const query = subtitleQueryFor(subtitleReleaseName);
+  if (!query) return;
+  showNotice("Searching for subtitles…");
+  try {
+    const res = await fetch("/api/subtitles/search", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeadersFor(token) },
+      body: JSON.stringify(query),
+    });
+    if (!res.ok) {
+      showNotice("Subtitle search failed.", { persist: true });
+      return;
+    }
+    const response = (await res.json()) as SubtitleSearchResponse;
+    hideNotice();
+    renderSubtitleResults(response);
+  } catch {
+    showNotice("Could not reach torlnk.", { persist: true });
+  }
+}
 
 /**
  * `persist` for a notice the user must still be able to read after they look
@@ -223,6 +541,13 @@ function createVideo(): HTMLVideoElement {
   // Recorded so a cast can pause it and a stopped cast can resume it. One place,
   // because every path onto the stage comes through here.
   castVideo = video;
+  // Also the element a resume position is saved from and applied to. Reset the
+  // "applied" latch so a second file in the same tab (the up-next list) gets its
+  // own resume attempt rather than inheriting the first file's.
+  resumeVideo = video;
+  resumeApplied = false;
+  // And the element a searched-for subtitle is attached to, when one is picked.
+  subtitleVideo = video;
   video.className = "player";
   video.controls = true;
   video.autoplay = true;
@@ -231,6 +556,12 @@ function createVideo(): HTMLVideoElement {
   // first frame — which is exactly what tells us whether it can play this at
   // all — without pulling the whole file through the proxy behind it.
   video.preload = "metadata";
+  // Save the position as playback advances, and forget it when the file ends so
+  // a finished film restarts next time rather than resuming to its last frame.
+  video.addEventListener("timeupdate", () => saveCurrentPosition(video));
+  video.addEventListener("ended", () => {
+    if (resumeIdentity) clearResumePosition(resumeIdentity.infoHash, resumeIdentity.filename);
+  });
   return video;
 }
 
@@ -606,6 +937,10 @@ async function render(): Promise<void> {
     castDevices = devices;
     renderCast();
   });
+  // Likewise not awaited: the subtitle search button depends on it, but the
+  // page must not wait on it to show a film. A failure leaves the flag false,
+  // which hides the button — the right degradation.
+  void fetchSubtitlesConfigured();
 
   nameLabel.textContent = target.filename || "Unnamed file";
   nameLabel.title = target.filename;
@@ -672,6 +1007,17 @@ async function render(): Promise<void> {
     if (!body) return; // offline, a 401, an older server — the page still plays
     recordPlayed(body, target);
     renderEpisodes(body, target);
+    // The file's stable identity, for resume, and the release name, for subtitle
+    // search. Both come from .files, which lands in parallel with .info; setting
+    // them here is what lets maybeApplyResume and maybeOfferSubtitleSearch act
+    // once .info has also answered.
+    const filename = body.files.find((f) => f.index === target.index)?.filename;
+    if (filename) {
+      resumeIdentity = { infoHash: body.infoHash, filename };
+      subtitleReleaseName = subtitleReleaseNameFor(body.name, filename);
+      maybeApplyResume();
+      maybeOfferSubtitleSearch();
+    }
   });
 
   // Ask the server what this file actually is before creating any element. This
@@ -686,7 +1032,19 @@ async function render(): Promise<void> {
   if (download) {
     actions.appendChild(linkButton(download.label, download.href));
   }
+  // A file with no renderable subtitles of its own can still be searched for
+  // some. The decision needs .info (does it have subs?), .files (the release
+  // name), and the configured flag — all three are known by now, or will be
+  // shortly. If .files has not landed yet, subtitleReleaseName is "" and the
+  // offer is skipped; the button simply does not appear, which is the honest
+  // answer for a page that cannot yet name the release.
+  const hasRenderableSubs = (info?.subtitles.files ?? []).some((f) => f.renderable);
+  subtitleHasRenderable = hasRenderableSubs;
   const chosen = chooseSource(info, target.filename);
+  // Only a file that will play here has a video to attach a subtitle to; on the
+  // "needs a real player" card the button would search, download, and show nothing.
+  subtitleStageReady = chosen.rung !== "card";
+  maybeOfferSubtitleSearch();
   if (chosen.rung === "card") {
     showFallback(chosen.reason ?? "container", target.filename, info?.facts, info);
     return;
@@ -700,9 +1058,11 @@ async function render(): Promise<void> {
     // it is already a capability, being an unguessable URL minted for this file.
     await mountHls(video, info.hls, { onError: () => settle.report("error") });
     tryPlay(video);
+    maybeApplyResume();
     return;
   }
   mountVideo(target, stream, tracks);
+  maybeApplyResume();
 }
 
 /**

@@ -559,6 +559,45 @@ export interface SourcesResponse {
    * status code independent of what else this response reports.
    */
   preferences: PublicQualityPrefs;
+  /**
+   * Whether subtitle search is available. Always true today: search is keyless
+   * (Stremio's OpenSubtitles proxy), and an OpenSubtitles key only adds a
+   * fallback. Still a flag, never a key, so the player page has one place to
+   * switch the feature off if the keyless provider is ever removed.
+   */
+  subtitlesConfigured: boolean;
+}
+
+/**
+ * One subtitle a search returned, as the browser is allowed to see it.
+ *
+ * `id` keys the download route (`/api/subtitles/download?id=…`); the browser
+ * never sees the signed download URL OpenSubtitles mints, which is a credential
+ * like a debrid link. `language` is a BCP-47 code ("en") and `label` the human
+ * name for a track menu ("English", "English (forced)").
+ */
+export interface SubtitleHitWire {
+  id: string;
+  filename: string;
+  language: string;
+  label: string;
+  year?: number;
+  imdbId?: string;
+}
+
+/**
+ * `POST /api/subtitles/search` — subtitles for a title.
+ *
+ * Bearer-authenticated like every other `/api/` route: the server makes the
+ * upstream calls, and holds the OpenSubtitles key when one is set. The body carries the
+ * parsed release (title, and season/episode when it is an episode); the answer
+ * is either a list of hits or a single error string written to be read on the
+ * player page.
+ */
+export interface SubtitleSearchResponse {
+  status: "ok" | "error";
+  hits?: SubtitleHitWire[];
+  error?: string;
 }
 
 /**

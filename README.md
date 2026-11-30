@@ -259,8 +259,9 @@ anything other than loopback requires a token.
   and the arrow keys walk the results. There is no `?` overlay — the browser is buttons, and the
   shortcuts worth having on a surface you mostly touch are few.
 - **No scrubber.** [Continue watching](#continue-watching) does play the next episode
-  automatically when a row names one — it just can't resume *where* you left off, because nothing here
-  reads back from mpv, iina, vlc, or a browser tab; none of them report a position.
+  automatically when a row names one. The browser player remembers *where* you left off (see
+  [Subtitle search and resume](#subtitle-search-and-resume)); mpv, iina and vlc don't report a
+  position back, so in those you get the right file but start from the beginning.
 - **Subtitles, partly.** A `.srt` or `.vtt` shipped alongside the video is matched to it and shown in
   the browser's own subtitle menu, and offered next to "Download .m3u" as a "Download subtitle" link
   for anyone who'd rather open it themselves. When torlink itself launches the player, mpv and iina
@@ -578,8 +579,30 @@ The list itself is in title order, so a season pack reads E01, E02, E03 whatever
 to name its files in — press **s** in the terminal, or the **sort** button in the browser, to switch to
 largest-first instead.
 
-**There's no resume position.** torlink can't see into mpv, iina, vlc, or a browser tab, so this remembers
-*what* you were watching, not *where* you got to.
+**There's no resume position in an external player.** torlink can't see into mpv, iina or vlc, so this
+remembers *what* you were watching, not *where* you got to. The browser player does resume — see below.
+
+## Subtitle search and resume
+
+**Resume (browser).** The browser player remembers how far into each file you got, on that device, and
+picks up from there next time. Finished files start from the beginning. It's stored in the browser, not
+on the server, so your phone and your laptop don't overwrite each other.
+
+**Subtitle search.** If a release has no subtitle of its own, torlink can look one up for you: the browser
+player has a subtitle search, and in the terminal press **u** in a result's detail view. It works out of
+the box, with no key or account: it asks Stremio's public OpenSubtitles proxy, after finding the title's
+IMDb id through Stremio's catalogue. That proxy is unofficial and could change, and it only covers a
+film or a single episode (not a whole season pack). In the terminal the subtitle is saved as a `.vtt` in
+your download folder; in the browser it's attached to the player as a track.
+
+If that finds nothing, you can add your own [OpenSubtitles](https://www.opensubtitles.com) API key as a
+fallback. The key and login are credentials, so they're set in the config file (or the environment), not
+in the browser:
+
+| Config key | Environment variable | Needed for |
+| --- | --- | --- |
+| `subtitleApiKey` | `TORLINK_SUBTITLE_KEY` | searching OpenSubtitles directly |
+| `subtitleUsername`, `subtitlePassword` | `TORLINK_SUBTITLE_USER`, `TORLINK_SUBTITLE_PASSWORD` | downloading from it (OpenSubtitles only hands out download links to a logged-in account) |
 
 ## Debrid: Real-Debrid or TorBox
 

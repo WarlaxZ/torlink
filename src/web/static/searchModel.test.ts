@@ -116,6 +116,7 @@ const sourcesResponse = (over: Partial<SourcesResponse> = {}): SourcesResponse =
   debridProvider: null,
   debridCachedCheck: false,
   omdbConfigured: false,
+  subtitlesConfigured: false,
   reccConfigured: false,
   reccAccount: null,
   preferences: { maxResolution: null, require: [], exclude: [] },

@@ -2423,6 +2423,68 @@ select:focus-visible {
   cursor: pointer;
 }
 
+/* Subtitle search results: the same row language as the episode list, because
+   it is the same kind of thing — a list of files to pick one from. It sits
+   right under the action row, above the episodes, because it is about THIS
+   file's subtitles rather than the rest of the torrent. */
+.subtitle-results {
+  margin-top: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  /* The keyless search can return dozens of rows; scroll them rather than
+     pushing the episode list a screen and a half down the page. */
+  max-height: 20rem;
+  overflow-y: auto;
+}
+
+.subtitle-results-heading {
+  margin: 0 0 0.35rem;
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+
+.subtitle-row {
+  display: block;
+  width: 100%;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid transparent;
+  border-radius: 0.35rem;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.subtitle-row:hover {
+  border-color: var(--line);
+  background: var(--raised);
+}
+
+/* The English hit, floated to the top and marked the way the "next" badge marks
+   the episode you are up to. */
+.subtitle-row.is-preferred {
+  border-color: var(--line);
+  background: var(--sunken);
+}
+
+.subtitle-row .subtitle-detail {
+  display: block;
+  margin-top: 0.1rem;
+  font-size: 0.75rem;
+  color: var(--dim);
+}
+
+.subtitle-row .subtitle-badge {
+  color: var(--accent);
+  font-weight: 600;
+  margin-right: 0.5em;
+}
+
 .button-link:hover {
   border-color: var(--accent);
   color: var(--accent);

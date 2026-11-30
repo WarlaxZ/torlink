@@ -69,6 +69,17 @@ export interface Config {
   // deliberately carries no plot text). Stored as-is; a TORLINK_OMDB_KEY env
   // var overrides it at read time.
   omdbApiKey?: string;
+  // OpenSubtitles API key, used to search for subtitles for a release that
+  // does not ship its own. Stored as-is; a TORLINK_SUBTITLE_KEY env var
+  // overrides it at read time. Absent means the feature is hidden, exactly as
+  // an absent OMDb key hides artwork — graceful degradation, not an error.
+  subtitleApiKey?: string;
+  // OpenSubtitles account login. Searching needs only the key above, but
+  // OpenSubtitles issues download links only to a logged-in account, so a
+  // download needs these too. TORLINK_SUBTITLE_USER / TORLINK_SUBTITLE_PASSWORD
+  // override them at read time.
+  subtitleUsername?: string;
+  subtitlePassword?: string;
   // Preferred media-player command for streaming (e.g. "mpv", "iina", "vlc",
   // or an absolute path). Empty/unset falls back to auto-detection. A
   // TORLINK_PLAYER env var overrides it.
@@ -535,6 +546,24 @@ const OMDB_KEY_ENV = "TORLINK_OMDB_KEY";
 export function resolveOmdbApiKey(config: Config): string {
   const env = process.env[OMDB_KEY_ENV];
   return (env?.trim() || config.omdbApiKey?.trim()) ?? "";
+}
+
+const SUBTITLE_KEY_ENV = "TORLINK_SUBTITLE_KEY";
+
+// The effective OpenSubtitles API key (env wins over config, matching
+// resolveOmdbApiKey). Empty string means "not configured" — subtitle search is
+// then hidden rather than broken, the same contract as the OMDb key.
+export function resolveSubtitleApiKey(config: Config): string {
+  const env = process.env[SUBTITLE_KEY_ENV];
+  return (env?.trim() || config.subtitleApiKey?.trim()) ?? "";
+}
+
+// The OpenSubtitles account login (env wins over config), or null when either
+// half is missing. Downloads need it; searching does not.
+export function resolveSubtitleLogin(config: Config): { username: string; password: string } | null {
+  const username = (process.env.TORLINK_SUBTITLE_USER?.trim() || config.subtitleUsername?.trim()) ?? "";
+  const password = process.env.TORLINK_SUBTITLE_PASSWORD?.trim() || config.subtitlePassword?.trim() || "";
+  return username && password ? { username, password } : null;
 }
 
 export async function loadConfig(): Promise<Config> {
