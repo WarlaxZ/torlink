@@ -2432,6 +2432,10 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 0.15rem;
+  /* The keyless search can return dozens of rows; scroll them rather than
+     pushing the episode list a screen and a half down the page. */
+  max-height: 20rem;
+  overflow-y: auto;
 }
 
 .subtitle-results-heading {
@@ -2466,6 +2470,13 @@ select:focus-visible {
 .subtitle-row.is-preferred {
   border-color: var(--line);
   background: var(--sunken);
+}
+
+.subtitle-row .subtitle-detail {
+  display: block;
+  margin-top: 0.1rem;
+  font-size: 0.75rem;
+  color: var(--dim);
 }
 
 .subtitle-row .subtitle-badge {

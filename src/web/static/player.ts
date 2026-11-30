@@ -60,6 +60,7 @@ import {
 import {
   shouldOfferSubtitleSearch,
   subtitleQueryFor,
+  subtitleReleaseNameFor,
   subtitleResultRows,
   subtitleSearchNotice,
 } from "./subtitleSearchModel";
@@ -185,17 +186,17 @@ document.addEventListener("visibilitychange", () => {
 // ---- subtitle search --------------------------------------------------------
 //
 // A file that ships no subtitles of its own can still be searched for some,
-// from OpenSubtitles, when the server has a key. The decision logic lives in
+// (keyless, via the server), unless the server turns the feature off. The decision logic lives in
 // subtitleSearchModel.ts (pure, tested); this is the wiring — when the button
 // appears, what the search sends, and how a picked result becomes a <track>.
 //
 // The whole feature is gated on the bearer token, for the reason recordPlayed
 // is: a cold-opened player link (a phone handed a URL) holds the session
 // capability but not the server's token, and /api/subtitles/* needs the token
-// to reach the server's OpenSubtitles key. Without a token there is no button,
+// to reach the server's subtitle search. Without a token there is no button,
 // which is the honest answer — the page cannot search what it cannot reach.
 
-/** Whether the server has an OpenSubtitles key. Fetched best-effort. */
+/** Whether the server offers subtitle search. Fetched best-effort. */
 let subtitlesConfigured = false;
 /** The release name, from .files — what the search query is parsed from. */
 let subtitleReleaseName = "";
@@ -268,6 +269,14 @@ function renderSubtitleResults(response: SubtitleSearchResponse): void {
       b.append(badge);
     }
     b.append(document.createTextNode(row.label));
+    if (row.filename) {
+      // The release the subtitle was made for: what tells two "English" rows
+      // apart, so it is shown, not hidden in a tooltip. textContent, as ever.
+      const detail = document.createElement("span");
+      detail.className = "subtitle-detail";
+      detail.textContent = row.filename;
+      b.append(detail);
+    }
     b.title = row.filename;
     b.addEventListener("click", () => {
       void attachSubtitle(row.id, row.label);
@@ -993,7 +1002,7 @@ async function render(): Promise<void> {
     const filename = body.files.find((f) => f.index === target.index)?.filename;
     if (filename) {
       resumeIdentity = { infoHash: body.infoHash, filename };
-      subtitleReleaseName = body.name || filename;
+      subtitleReleaseName = subtitleReleaseNameFor(body.name, filename);
       maybeApplyResume();
       maybeOfferSubtitleSearch();
     }

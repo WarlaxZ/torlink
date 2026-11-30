@@ -39,10 +39,15 @@ describe("findImdbId", () => {
     expect(urls[0]).toContain("/catalog/movie/top/search=Kestrel.json");
   });
 
-  it("searches series when a season is given, and falls back to the first result", async () => {
-    const { impl, urls } = router({ "catalog/series": { body: { metas: [META("Kepler Station", "tt9", "2020-")] } } });
+  it("searches series when a season is given", async () => {
+    const { impl, urls } = router({ "catalog/series": { body: { metas: [META("Kepler", "tt9", "2020-")] } } });
     expect(await findImdbId({ title: "Kepler", season: 2, episode: 4 }, { fetchImpl: impl })).toBe("tt9");
     expect(urls[0]).toContain("/catalog/series/");
+  });
+
+  it("does NOT fall back to a different title when there is no exact match", async () => {
+    const { impl } = router({ "catalog/movie": { body: { metas: [META("Kestrel Massacre", "tt1", "2026")] } } });
+    expect(await findImdbId({ title: "Kestrel" }, { fetchImpl: impl })).toBeNull();
   });
 
   it("returns null on no results, a failure, or a thrown error", async () => {
@@ -106,5 +111,14 @@ describe("searchStremio", () => {
     });
     const res = await searchStremio({ title: "Kestrel" }, { fetchImpl: impl });
     expect(res.ok).toBe(false);
+  });
+});
+
+describe("language labels", () => {
+  it("names codes outside the built-in table instead of showing the raw code", async () => {
+    const { languageLabel } = await import("./opensubtitles");
+    expect(languageLabel("el")).toBe("Greek");
+    expect(languageLabel("hr")).toBe("Croatian");
+    expect(languageLabel("not a code")).toBe("not a code");
   });
 });

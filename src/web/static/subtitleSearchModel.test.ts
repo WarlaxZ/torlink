@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   shouldOfferSubtitleSearch,
   subtitleQueryFor,
+  subtitleReleaseNameFor,
   subtitleResultRows,
   subtitleSearchNotice,
 } from "./subtitleSearchModel";
@@ -76,6 +77,12 @@ describe("subtitleResultRows", () => {
     ]);
   });
 
+  it("recommends only the first English hit, not every one", () => {
+    const hit = (id: string, language: string) => ({ id, filename: `${id}.srt`, language, label: language });
+    const rows = subtitleResultRows({ status: "ok", hits: [hit("1", "fr"), hit("2", "en"), hit("3", "en")] });
+    expect(rows?.map((r) => r.preferred)).toEqual([false, true, false]);
+  });
+
   it("returns null for an error response", () => {
     expect(subtitleResultRows({ status: "error", error: "boom" })).toBeNull();
   });
@@ -94,5 +101,25 @@ describe("subtitleSearchNotice", () => {
 
   it("says nothing was found for an empty ok", () => {
     expect(subtitleSearchNotice({ status: "ok", hits: [] })).toBe("No subtitles found for this title.");
+  });
+});
+
+describe("subtitleReleaseNameFor", () => {
+  it("uses the file name when it names an episode and the torrent name does not (season pack)", () => {
+    expect(subtitleReleaseNameFor("Harrowgate.S03.1080p.WEB-DL", "Harrowgate.S03E02.1080p.WEB-DL.mkv")).toBe(
+      "Harrowgate.S03E02.1080p.WEB-DL.mkv",
+    );
+  });
+
+  it("keeps the torrent name for a film, even when the file is a bare name", () => {
+    expect(subtitleReleaseNameFor("Kestrel.2010.1080p.BluRay.x264", "movie.mkv")).toBe("Kestrel.2010.1080p.BluRay.x264");
+  });
+
+  it("keeps the torrent name when it already names the episode", () => {
+    expect(subtitleReleaseNameFor("Kepler.S02E04.1080p.WEB-DL", "kepler.s02e04.mkv")).toBe("Kepler.S02E04.1080p.WEB-DL");
+  });
+
+  it("falls back to the file name when the torrent has none", () => {
+    expect(subtitleReleaseNameFor("", "Ashfall.1999.1080p.mkv")).toBe("Ashfall.1999.1080p.mkv");
   });
 });

@@ -45,6 +45,23 @@ export function subtitleQueryFor(releaseName: string): SubtitleSearchQuery | nul
 }
 
 /**
+ * The release name to search subtitles for: the torrent's name, unless the
+ * file's own name pins down an episode that the torrent's does not.
+ *
+ * A season pack is named for the season ("Harrowgate.S03.1080p.WEB-DL") while
+ * each file is named for its episode ("Harrowgate.S03E02.1080p.WEB-DL.mkv");
+ * subtitles are per episode, so searching the torrent name would find nothing.
+ * A single-file torrent's name is usually the better of the two (the file can be
+ * a bare "movie.mkv"), hence the torrent name wins whenever the file adds nothing.
+ */
+export function subtitleReleaseNameFor(torrentName: string, filename: string): string {
+  const fromFile = parseRelease(filename);
+  const fromTorrent = parseRelease(torrentName);
+  if (fromFile?.title && fromFile.episode !== undefined && fromTorrent?.episode === undefined) return filename;
+  return torrentName || filename;
+}
+
+/**
  * Whether the player page should offer "Find subtitles" at all.
  *
  * Three conditions, all of them: the server says search is available, the file has no renderable sibling
@@ -70,7 +87,7 @@ export interface SubtitleResultRow {
   id: string;
   label: string;
   filename: string;
-  /** True when this is the English hit — floated to the top and marked. */
+  /** True for the first English hit only — floated to the top and marked. */
   preferred: boolean;
 }
 
@@ -83,11 +100,14 @@ export interface SubtitleResultRow {
  */
 export function subtitleResultRows(response: SubtitleSearchResponse): SubtitleResultRow[] | null {
   if (response.status === "ok" && response.hits && response.hits.length > 0) {
-    return response.hits.map((h: SubtitleHitWire) => ({
+    // Only the FIRST English hit is "recommended": the proxy returns many
+    // English files, and a badge on every one of them recommends nothing.
+    const firstEnglish = response.hits.findIndex((h) => h.language === "en");
+    return response.hits.map((h: SubtitleHitWire, i) => ({
       id: h.id,
       label: h.label,
       filename: h.filename,
-      preferred: h.language === "en",
+      preferred: i === firstEnglish,
     }));
   }
   return null;

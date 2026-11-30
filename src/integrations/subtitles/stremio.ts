@@ -58,7 +58,11 @@ function norm(s: string): string {
   return s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
-/** The IMDb id for a title, or null. Exact name (and year, when given) beats first result. */
+/**
+ * The IMDb id for a title, or null. Only an exact name match counts (year
+ * breaks a tie): the catalogue's first result for a title it doesn't have is a
+ * different film, and subtitles for the wrong film are worse than none.
+ */
 export async function findImdbId(
   query: SubtitleQuery,
   opts: { fetchImpl?: FetchImpl; timeoutMs?: number } = {},
@@ -84,7 +88,7 @@ export async function findImdbId(
       query.year === undefined
         ? undefined
         : named.find((m) => typeof m.releaseInfo === "string" && m.releaseInfo.startsWith(String(query.year)));
-    const pick = yeared ?? named[0] ?? rows[0];
+    const pick = yeared ?? named[0];
     return pick ? String(pick.imdb_id ?? pick.id) : null;
   } catch (err) {
     log.debug(`subtitles: title lookup failed: ${err instanceof Error ? err.message : String(err)}`);

@@ -126,11 +126,11 @@ describe("searchSubtitles", () => {
     expect(res.hits.map((h) => h.label)).toEqual(["English (forced)", "English (SDH)"]);
   });
 
-  it("passes an unrecognised language code through", async () => {
+  it("names a language outside the built-in table", async () => {
     const { impl } = json(200, { data: [row(1, { language: "HI" })] });
     const res = await searchSubtitles({ title: "Kepler" }, "KEY", { fetchImpl: impl });
     if (!res.ok) throw new Error("expected ok");
-    expect(res.hits[0]).toMatchObject({ language: "hi", label: "hi" });
+    expect(res.hits[0]).toMatchObject({ language: "hi", label: "Hindi" });
   });
 
   it("sorts English first and otherwise keeps the API's order", async () => {

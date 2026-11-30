@@ -92,7 +92,15 @@ const LANG_LABEL: Record<string, string> = {
 
 /** The display name for a two-letter language code, or the code itself. */
 export function languageLabel(code: string): string {
-  return LANG_LABEL[code] ?? code;
+  const known = LANG_LABEL[code];
+  if (known) return known;
+  // Anything else ("hrv", "ron", "el"): let the runtime name it, and fall back
+  // to the raw code if it can't. Never throws on a malformed code.
+  try {
+    return new Intl.DisplayNames(["en"], { type: "language" }).of(code) ?? code;
+  } catch {
+    return code;
+  }
 }
 
 function labelFor(attrs: OsAttributes, code: string): string {
