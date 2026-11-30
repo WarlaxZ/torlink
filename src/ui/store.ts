@@ -195,6 +195,10 @@ export interface Store {
     source?: SourceId;
     sizeBytes?: number;
   }) => void;
+  // Search OpenSubtitles for subtitles for a release name, opening the prompt.
+  // The TUI's hand-off is a download to the download folder (external players
+  // pick it up), unlike the browser's auto-attach.
+  openSubtitleSearch: (name: string) => void;
   // True when a debrid token is available (config or env var).
   debridConfigured: boolean;
   // Which debrid service resolves magnets, or null when none is configured.

@@ -186,6 +186,7 @@ export function makeTestStore(overrides: Partial<Store> = {}): Store {
     requestDownloadTo: noop,
     startDebridDownload: noop,
     streamResult: noop,
+    openSubtitleSearch: noop,
     debridConfigured: false,
     debridProvider: null,
     streamActive: false,

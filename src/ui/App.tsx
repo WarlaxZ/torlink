@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Box, Text, useApp, useInput, useStdout, useStdin } from "ink";
 import { promises as fs } from "node:fs";
+import path from "node:path";
 import os from "node:os";
 import { randomBytes } from "node:crypto";
 import {
@@ -12,6 +13,7 @@ import {
   resolveDnsServers,
   resolveReccConfig,
   resolveOmdbApiKey,
+  resolveSubtitleApiKey,
   resolveAdultContent,
   resolveAdultScreenshots,
   resolveAdultHistoryVisible,
@@ -39,6 +41,10 @@ import { getDebridProvider, DEBRID_PROVIDER_IDS } from "../integrations/debrid";
 import { attemptAutoPlay, detectAndPlay, launchPlayer, streamCandidates } from "../util/player";
 import { preferredSubtitle, subtitlesFor } from "../util/subtitleFiles";
 import { subtitleArgs } from "../util/subtitleFlags";
+import { parseRelease } from "../util/release";
+import { torlinkFetch, USER_AGENT } from "../util/net";
+import { srtToVtt, decodeSubtitle } from "../util/srtToVtt";
+import { searchSubtitles, subtitleDownloadUrl } from "../integrations/subtitles/opensubtitles";
 import type { ResolvedFile } from "../integrations/debrid/realdebrid";
 import { streamTorrent, type TorrentStreamSession } from "../integrations/torrentStream";
 import { postEvent, claimReccAccount } from "../recc/client";
@@ -144,6 +150,7 @@ import { LimitsPrompt, type TransferLimits } from "./components/LimitsPrompt";
 import { VpnPrompt } from "./components/VpnPrompt";
 import { CastAddressPrompt } from "./components/CastAddressPrompt";
 import { RatePrompt } from "./components/RatePrompt";
+import { SubtitlePrompt, type SubtitlePromptView, type SubtitleRow } from "./components/SubtitlePrompt";
 import { footerHints } from "./keymap";
 import { COLOR, ICON } from "./theme";
 import { useMouseWheel } from "./hooks/useMouseWheel";
@@ -305,6 +312,14 @@ export function App({
    * exposes, so it is announced rather than done quietly.
    */
   const [castWeb, setCastWeb] = useState(false);
+  // The subtitle search prompt: the title being searched and its current view.
+  // Null when closed. The search is async — openSubtitleSearch sets the view to
+  // "loading" and updates it when the fetch settles, the way castPrompt does for
+  // device discovery.
+  const [subtitlePrompt, setSubtitlePrompt] = useState<{
+    title: string;
+    view: SubtitlePromptView;
+  } | null>(null);
   // What the web server actually bound, for the cast routes to reach over
   // loopback. A ref rather than state: nothing renders from it.
   const webBoundRef = useRef<{ port: number; token: string | undefined } | null>(null);
@@ -1511,6 +1526,92 @@ export function App({
     [config, queue, cachedHashes],
   );
 
+  // Search OpenSubtitles for subtitles for a release, opening the prompt in a
+  // loading state and updating it when the fetch settles. The release name is
+  // parsed to a title (+ season/episode when present) so an episode searches as
+  // an episode rather than as the whole show.
+  const openSubtitleSearch = useCallback(
+    (name: string) => {
+      if (!config) return;
+      const apiKey = resolveSubtitleApiKey(config);
+      if (!apiKey) {
+        setNotice("Set an OpenSubtitles key first — add subtitleApiKey to your config.");
+        return;
+      }
+      const parsed = parseRelease(name);
+      if (!parsed || !parsed.title) {
+        setNotice("No title in that name to search for.");
+        return;
+      }
+      const query: { title: string; year?: number; season?: number; episode?: number } = {
+        title: parsed.title,
+      };
+      if (parsed.year !== undefined) query.year = parsed.year;
+      if (parsed.season !== undefined) query.season = parsed.season;
+      if (parsed.episode !== undefined) query.episode = parsed.episode;
+      setSubtitlePrompt({ title: parsed.title, view: { kind: "loading" } });
+      void searchSubtitles(query, apiKey).then((result) => {
+        if (!result.ok) {
+          setSubtitlePrompt({ title: parsed.title, view: { kind: "error", message: result.error } });
+          return;
+        }
+        if (result.hits.length === 0) {
+          setSubtitlePrompt({ title: parsed.title, view: { kind: "empty" } });
+          return;
+        }
+        const rows: SubtitleRow[] = result.hits.map((h) => ({
+          id: h.id,
+          label: h.label,
+          filename: h.filename,
+          preferred: h.language === "en",
+        }));
+        setSubtitlePrompt({ title: parsed.title, view: { kind: "results", rows } });
+      });
+    },
+    [config],
+  );
+
+  // Download one picked subtitle to the download folder, converted to WebVTT.
+  // The TUI launches external players, so this is the honest hand-off: the file
+  // lands in the download folder and the user attaches it to their player.
+  const downloadSubtitle = useCallback(
+    async (row: SubtitleRow) => {
+      if (!config) return;
+      const apiKey = resolveSubtitleApiKey(config);
+      if (!apiKey) return;
+      setSubtitlePrompt(null);
+      setNotice(`Downloading ${row.label} subtitle…`);
+      const url = await subtitleDownloadUrl(row.id, apiKey);
+      if (!url) {
+        setNotice("Could not find that subtitle.");
+        return;
+      }
+      try {
+        const res = await torlinkFetch(url, {
+          signal: AbortSignal.timeout(15_000),
+          headers: { "User-Agent": USER_AGENT },
+        });
+        if (!res.ok) {
+          setNotice("Could not download that subtitle.");
+          return;
+        }
+        const bytes = new Uint8Array(await res.arrayBuffer());
+        const vtt = srtToVtt(decodeSubtitle(bytes));
+        await fs.mkdir(config.downloadDir, { recursive: true });
+        // Name it after the release, not the index's filename, so it sits next
+        // to the video with a name the user recognises. A .vtt extension so an
+        // external player picks it up as a subtitle rather than a video.
+        const base = row.filename.replace(/\.(srt|vtt|ass|ssa|sub)$/i, "") || row.label;
+        const outPath = path.join(config.downloadDir, `${base}.vtt`);
+        await fs.writeFile(outPath, vtt, "utf8");
+        setNotice(`Subtitle saved: ${outPath}`);
+      } catch {
+        setNotice("Could not download that subtitle.");
+      }
+    },
+    [config],
+  );
+
   // Try to play a resolved stream URL: use the configured/detected player, else
   // copy the link to the clipboard and prompt for a player command.
   const playStream = useCallback(
@@ -2688,7 +2789,7 @@ export function App({
       disabledSources: (config.disabledSources ?? []) as SourceId[],
       toggleSource,
       region:
-        showHelp || editingFolder || editingToken || editingRecc || claimingRecc || editingOmdb || editingPlayer || editingSources || editingQuality || editingDns || editingRutracker || editingTrackers || editingLimits || editingVpn || editingCastDevice || editingCastHost || pendingP2P || pendingDownload || fileSelection || streamFiles || preparing || torrentPrompt || keepPrompt || ratePrompt || importingNetflix || importChooser || importingTrakt
+        showHelp || editingFolder || editingToken || editingRecc || claimingRecc || editingOmdb || editingPlayer || editingSources || editingQuality || editingDns || editingRutracker || editingTrackers || editingLimits || editingVpn || editingCastDevice || editingCastHost || pendingP2P || pendingDownload || fileSelection || streamFiles || preparing || torrentPrompt || keepPrompt || ratePrompt || importingNetflix || importChooser || importingTrakt || subtitlePrompt !== null
           ? "help"
           : region,
       setRegion,
@@ -2705,6 +2806,7 @@ export function App({
       requestDownloadTo,
       startDebridDownload,
       streamResult,
+      openSubtitleSearch,
       debridConfigured: resolveActiveDebrid(config) !== null,
       debridProvider: resolveActiveDebrid(config)?.provider ?? null,
       reccConfigured: Boolean(resolveReccConfig(config).reccUrl),
@@ -2780,6 +2882,7 @@ export function App({
     importingNetflix,
     importChooser,
     importingTrakt,
+    subtitlePrompt,
     activeStream,
     castStatus,
     captureMode,
@@ -2791,6 +2894,7 @@ export function App({
     requestDownloadTo,
     startDebridDownload,
     streamResult,
+    openSubtitleSearch,
     debridStatus,
     cachedHashes,
     refreshCachedHashes,
@@ -3229,6 +3333,18 @@ export function App({
               onSelect={(device) => castTo(device.id)}
               onAddress={castToAddress}
               onCancel={() => setCastPrompt(null)}
+            />
+          </Box>
+        ) : null}
+
+        {subtitlePrompt ? (
+          <Box marginTop={1}>
+            <SubtitlePrompt
+              width={Math.max(24, Math.min(cols - 4, 72))}
+              title={subtitlePrompt.title}
+              view={subtitlePrompt.view}
+              onPick={(row) => void downloadSubtitle(row)}
+              onCancel={() => setSubtitlePrompt(null)}
             />
           </Box>
         ) : null}

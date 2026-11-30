@@ -150,6 +150,7 @@ function makeStore(
     requestDownloadTo: noop,
     startDebridDownload: noop,
     streamResult: noop,
+    openSubtitleSearch: noop,
     debridConfigured: false,
     debridProvider: null,
     reccConfigured: false,

@@ -69,6 +69,11 @@ export interface Config {
   // deliberately carries no plot text). Stored as-is; a TORLINK_OMDB_KEY env
   // var overrides it at read time.
   omdbApiKey?: string;
+  // OpenSubtitles v2 API key, used to search for subtitles for a release that
+  // does not ship its own. Stored as-is; a TORLINK_SUBTITLE_KEY env var
+  // overrides it at read time. Absent means the feature is hidden, exactly as
+  // an absent OMDb key hides artwork — graceful degradation, not an error.
+  subtitleApiKey?: string;
   // Preferred media-player command for streaming (e.g. "mpv", "iina", "vlc",
   // or an absolute path). Empty/unset falls back to auto-detection. A
   // TORLINK_PLAYER env var overrides it.
@@ -535,6 +540,16 @@ const OMDB_KEY_ENV = "TORLINK_OMDB_KEY";
 export function resolveOmdbApiKey(config: Config): string {
   const env = process.env[OMDB_KEY_ENV];
   return (env?.trim() || config.omdbApiKey?.trim()) ?? "";
+}
+
+const SUBTITLE_KEY_ENV = "TORLINK_SUBTITLE_KEY";
+
+// The effective OpenSubtitles API key (env wins over config, matching
+// resolveOmdbApiKey). Empty string means "not configured" — subtitle search is
+// then hidden rather than broken, the same contract as the OMDb key.
+export function resolveSubtitleApiKey(config: Config): string {
+  const env = process.env[SUBTITLE_KEY_ENV];
+  return (env?.trim() || config.subtitleApiKey?.trim()) ?? "";
 }
 
 export async function loadConfig(): Promise<Config> {

@@ -559,6 +559,48 @@ export interface SourcesResponse {
    * status code independent of what else this response reports.
    */
   preferences: PublicQualityPrefs;
+  /**
+   * Whether an OpenSubtitles API key is configured (file or `TORLINK_SUBTITLE_KEY`).
+   *
+   * A capability flag, never the key — the same contract as `omdbConfigured`
+   * above, and here for the same reason: this is the one payload the browser
+   * fetches before it can render anything. The player page uses it to decide
+   * whether to offer "Find subtitles" at all, rather than firing a search
+   * request only to be told `{status: "no-key"}`.
+   */
+  subtitlesConfigured: boolean;
+}
+
+/**
+ * One subtitle a search returned, as the browser is allowed to see it.
+ *
+ * `id` keys the download route (`/api/subtitles/download?id=…`); the browser
+ * never sees the signed download URL OpenSubtitles mints, which is a credential
+ * like a debrid link. `language` is a BCP-47 code ("en") and `label` the human
+ * name for a track menu ("English", "English (forced)").
+ */
+export interface SubtitleHitWire {
+  id: string;
+  filename: string;
+  language: string;
+  label: string;
+  year?: number;
+  imdbId?: string;
+}
+
+/**
+ * `POST /api/subtitles/search` — subtitles for a title, from OpenSubtitles.
+ *
+ * Bearer-authenticated like every other `/api/` route: the search needs the
+ * server's OpenSubtitles key, which only the server holds. The body carries the
+ * parsed release (title, and season/episode when it is an episode); the answer
+ * is either a list of hits or a single error string written to be read on the
+ * player page.
+ */
+export interface SubtitleSearchResponse {
+  status: "ok" | "no-key" | "error";
+  hits?: SubtitleHitWire[];
+  error?: string;
 }
 
 /**

@@ -48,6 +48,10 @@
       <p id="file-name" class="file-name"></p>
       <div id="stage" class="stage"></div>
       <div id="actions" class="actions"></div>
+      <!-- Subtitle search results: shown when a file has no subtitles of its
+           own and the user asks to find some. Empty (and so invisible) until a
+           search returns hits — see subtitleSearchModel.ts for the decision. -->
+      <div id="subtitle-results" class="subtitle-results" hidden></div>
       <!-- Casting: a hand-off like the buttons above, so it sits beside them.
            Its own container rather than a child of #actions because that row is
            rebuilt per file with replaceChildren, which would drop a live cast's

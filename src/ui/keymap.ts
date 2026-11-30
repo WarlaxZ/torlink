@@ -70,6 +70,7 @@ export const HELP_GROUPS: HelpGroup[] = [
       // advertised here and deliberately NOT in `footerHints`, where it would
       // promise something the results list will not do.
       { keys: "c", label: "Cast to a TV (Chromecast) — in the stream file picker" },
+      { keys: "u", label: "Find subtitles (OpenSubtitles key)" },
       { keys: "b", label: "Favourite a video (detail view / stream picker)" },
       { keys: "y", label: "Copy magnet" },
       { keys: "↵", label: "Open details" },
@@ -260,6 +261,7 @@ export function footerHints(
     ...(debridLabel ? [{ keys: "r", label: debridLabel }] : []),
     { keys: "v", label: "Stream" },
     { keys: "y", label: "Copy" },
+    { keys: "u", label: "Subs" },
     // In the detail view `s` is not bound and `e` is, so the row swaps rather
     // than growing: the footer never advertises a key the current view ignores.
     resultFocus === "detail" ? EXPORT : { keys: "s", label: "Sort" },
