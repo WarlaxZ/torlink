@@ -63,7 +63,7 @@ export function SubtitlePrompt({ width, title, view, onPick, onCancel }: Subtitl
   return (
     <Box flexDirection="column" width={width}>
       <Panel title={`subtitles for ${title}`} width={width} focused>
-        {view.kind === "loading" && <Text dimColor>Searching OpenSubtitles…</Text>}
+        {view.kind === "loading" && <Text dimColor>Searching for subtitles…</Text>}
         {view.kind === "error" && <Text color={COLOR.bad}>{view.message}</Text>}
         {view.kind === "empty" && <Text dimColor>No subtitles found.</Text>}
         {view.kind === "results" &&

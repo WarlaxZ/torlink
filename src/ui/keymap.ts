@@ -70,7 +70,7 @@ export const HELP_GROUPS: HelpGroup[] = [
       // advertised here and deliberately NOT in `footerHints`, where it would
       // promise something the results list will not do.
       { keys: "c", label: "Cast to a TV (Chromecast) — in the stream file picker" },
-      { keys: "u", label: "Find subtitles (OpenSubtitles key)" },
+      { keys: "u", label: "Find subtitles (detail view)" },
       { keys: "b", label: "Favourite a video (detail view / stream picker)" },
       { keys: "y", label: "Copy magnet" },
       { keys: "↵", label: "Open details" },

@@ -90,8 +90,13 @@ const LANG_LABEL: Record<string, string> = {
   no: "Norwegian", fi: "Finnish", tr: "Turkish",
 };
 
+/** The display name for a two-letter language code, or the code itself. */
+export function languageLabel(code: string): string {
+  return LANG_LABEL[code] ?? code;
+}
+
 function labelFor(attrs: OsAttributes, code: string): string {
-  const name = LANG_LABEL[code] ?? code;
+  const name = languageLabel(code);
   const suffix = attrs.foreign_parts_only ? " (forced)" : attrs.hearing_impaired ? " (SDH)" : "";
   return name ? `${name}${suffix}` : suffix.trim() || "Subtitle";
 }

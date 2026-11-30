@@ -588,18 +588,21 @@ remembers *what* you were watching, not *where* you got to. The browser player d
 picks up from there next time. Finished files start from the beginning. It's stored in the browser, not
 on the server, so your phone and your laptop don't overwrite each other.
 
-**Subtitle search.** If a release has no subtitle of its own, torlink can look one up on
-[OpenSubtitles](https://www.opensubtitles.com): the browser player has a subtitle search, and in the
-terminal press **u** in a result's detail view. It needs a free OpenSubtitles API key, and the key and login are
-credentials, so they're set in the config file (or the environment), not in the browser:
+**Subtitle search.** If a release has no subtitle of its own, torlink can look one up for you: the browser
+player has a subtitle search, and in the terminal press **u** in a result's detail view. It works out of
+the box, with no key or account: it asks Stremio's public OpenSubtitles proxy, after finding the title's
+IMDb id through Stremio's catalogue. That proxy is unofficial and could change, and it only covers a
+film or a single episode (not a whole season pack). In the terminal the subtitle is saved as a `.vtt` in
+your download folder; in the browser it's attached to the player as a track.
+
+If that finds nothing, you can add your own [OpenSubtitles](https://www.opensubtitles.com) API key as a
+fallback. The key and login are credentials, so they're set in the config file (or the environment), not
+in the browser:
 
 | Config key | Environment variable | Needed for |
 | --- | --- | --- |
-| `subtitleApiKey` | `TORLINK_SUBTITLE_KEY` | searching |
-| `subtitleUsername`, `subtitlePassword` | `TORLINK_SUBTITLE_USER`, `TORLINK_SUBTITLE_PASSWORD` | downloading (OpenSubtitles only hands out download links to a logged-in account) |
-
-With no key the feature stays hidden. In the terminal the subtitle is saved as a `.vtt` in your download
-folder; in the browser it's attached to the player as a track.
+| `subtitleApiKey` | `TORLINK_SUBTITLE_KEY` | searching OpenSubtitles directly |
+| `subtitleUsername`, `subtitlePassword` | `TORLINK_SUBTITLE_USER`, `TORLINK_SUBTITLE_PASSWORD` | downloading from it (OpenSubtitles only hands out download links to a logged-in account) |
 
 ## Debrid: Real-Debrid or TorBox
 

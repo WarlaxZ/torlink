@@ -76,10 +76,6 @@ describe("subtitleResultRows", () => {
     ]);
   });
 
-  it("returns null for a no-key response", () => {
-    expect(subtitleResultRows({ status: "no-key" })).toBeNull();
-  });
-
   it("returns null for an error response", () => {
     expect(subtitleResultRows({ status: "error", error: "boom" })).toBeNull();
   });
@@ -90,10 +86,6 @@ describe("subtitleResultRows", () => {
 });
 
 describe("subtitleSearchNotice", () => {
-  it("points at the terminal for no-key", () => {
-    expect(subtitleSearchNotice({ status: "no-key" })).toContain("Settings in the terminal");
-  });
-
   it("surfaces the error message", () => {
     expect(subtitleSearchNotice({ status: "error", error: "OpenSubtitles rejected the key" })).toBe(
       "OpenSubtitles rejected the key",

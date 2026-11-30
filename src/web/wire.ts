@@ -560,13 +560,10 @@ export interface SourcesResponse {
    */
   preferences: PublicQualityPrefs;
   /**
-   * Whether an OpenSubtitles API key is configured (file or `TORLINK_SUBTITLE_KEY`).
-   *
-   * A capability flag, never the key — the same contract as `omdbConfigured`
-   * above, and here for the same reason: this is the one payload the browser
-   * fetches before it can render anything. The player page uses it to decide
-   * whether to offer "Find subtitles" at all, rather than firing a search
-   * request only to be told `{status: "no-key"}`.
+   * Whether subtitle search is available. Always true today: search is keyless
+   * (Stremio's OpenSubtitles proxy), and an OpenSubtitles key only adds a
+   * fallback. Still a flag, never a key, so the player page has one place to
+   * switch the feature off if the keyless provider is ever removed.
    */
   subtitlesConfigured: boolean;
 }
@@ -589,16 +586,16 @@ export interface SubtitleHitWire {
 }
 
 /**
- * `POST /api/subtitles/search` — subtitles for a title, from OpenSubtitles.
+ * `POST /api/subtitles/search` — subtitles for a title.
  *
- * Bearer-authenticated like every other `/api/` route: the search needs the
- * server's OpenSubtitles key, which only the server holds. The body carries the
+ * Bearer-authenticated like every other `/api/` route: the server makes the
+ * upstream calls, and holds the OpenSubtitles key when one is set. The body carries the
  * parsed release (title, and season/episode when it is an episode); the answer
  * is either a list of hits or a single error string written to be read on the
  * player page.
  */
 export interface SubtitleSearchResponse {
-  status: "ok" | "no-key" | "error";
+  status: "ok" | "error";
   hits?: SubtitleHitWire[];
   error?: string;
 }

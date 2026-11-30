@@ -47,8 +47,7 @@ export function subtitleQueryFor(releaseName: string): SubtitleSearchQuery | nul
 /**
  * Whether the player page should offer "Find subtitles" at all.
  *
- * Three conditions, all of them: the server has a key configured (otherwise the
- * search would only be told "no-key"), the file has no renderable sibling
+ * Three conditions, all of them: the server says search is available, the file has no renderable sibling
  * subtitles (if it did, the search would be redundant), and the release name
  * parses to a title (otherwise there is nothing to search for).
  *
@@ -78,9 +77,8 @@ export interface SubtitleResultRow {
 /**
  * The rows to show for a search response, or null when there is nothing to show.
  *
- * `null` covers the three non-list answers: `no-key` (the feature is off),
- * `error` (the search failed — the caller shows the message), and an empty
- * `hits` list (nothing found — the caller says so). The split exists so the
+ * `null` covers the two non-list answers: `error` (the search failed — the
+ * caller shows the message) and an empty `hits` list (nothing found — the caller says so). The split exists so the
  * "what to show" decision is testable in isolation from the DOM.
  */
 export function subtitleResultRows(response: SubtitleSearchResponse): SubtitleResultRow[] | null {
@@ -99,13 +97,8 @@ export function subtitleResultRows(response: SubtitleSearchResponse): SubtitleRe
  * What to say when a search returns no list.
  *
  * Written to be read on the player page — a one-line notice, not a log line.
- * `no-key` points at the terminal (where the key is set), because the browser
- * deliberately cannot enter credentials.
  */
 export function subtitleSearchNotice(response: SubtitleSearchResponse): string {
-  if (response.status === "no-key") {
-    return "Subtitle search needs an API key — add one under Settings in the terminal.";
-  }
   if (response.status === "error") {
     return response.error ?? "Subtitle search failed.";
   }

@@ -4735,10 +4735,42 @@ describe("POST /api/add-torrent — a .torrent dropped onto the browser", () => 
 describe("subtitle routes", () => {
   const NO_QUERY = new URLSearchParams();
   const withConfig = (over: Partial<typeof defaultConfig>) => async () => ({ ...defaultConfig, ...over });
+  const NO_ENV = ["TORLINK_SUBTITLE_KEY", "TORLINK_SUBTITLE_USER", "TORLINK_SUBTITLE_PASSWORD"];
+  beforeEach(() => NO_ENV.forEach((k) => vi.stubEnv(k, "")));
+  afterEach(() => vi.unstubAllEnvs());
 
-  it("search answers no-key (not an error) when no OpenSubtitles key is set", async () => {
-    vi.stubEnv("TORLINK_SUBTITLE_KEY", "");
-    const searchSubtitlesImpl = vi.fn();
+  it("search works with no key at all (keyless), passing an empty key through", async () => {
+    const searchSubtitlesImpl = vi.fn(async () => ({
+      ok: true as const,
+      hits: [{ id: "https://subs5.strem.io/x/file/1", filename: "Kepler.S02E04", language: "en", label: "English" }],
+    }));
+    const res = await handleWebApi(
+      deps({ loadConfigImpl: withConfig({}), searchSubtitlesImpl }),
+      "POST",
+      "/api/subtitles/search",
+      NO_QUERY,
+      undefined,
+      JSON.stringify({ title: "Kepler", season: 2, episode: 4 }),
+    );
+    expect(searchSubtitlesImpl).toHaveBeenCalledWith({ title: "Kepler", season: 2, episode: 4 }, "");
+    expect(res.json).toMatchObject({ status: "ok", hits: [{ id: "https://subs5.strem.io/x/file/1" }] });
+  });
+
+  it("search passes the configured key through for the fallback", async () => {
+    const searchSubtitlesImpl = vi.fn(async () => ({ ok: true as const, hits: [] }));
+    await handleWebApi(
+      deps({ loadConfigImpl: withConfig({ subtitleApiKey: "KEY" }), searchSubtitlesImpl }),
+      "POST",
+      "/api/subtitles/search",
+      NO_QUERY,
+      undefined,
+      JSON.stringify({ title: "Kepler" }),
+    );
+    expect(searchSubtitlesImpl).toHaveBeenCalledWith({ title: "Kepler" }, "KEY");
+  });
+
+  it("search reports an upstream failure as status error", async () => {
+    const searchSubtitlesImpl = vi.fn(async () => ({ ok: false as const, error: "Couldn't reach the subtitle service" }));
     const res = await handleWebApi(
       deps({ loadConfigImpl: withConfig({}), searchSubtitlesImpl }),
       "POST",
@@ -4747,32 +4779,7 @@ describe("subtitle routes", () => {
       undefined,
       JSON.stringify({ title: "Kepler" }),
     );
-    expect(res.status).toBe(200);
-    expect(res.json).toEqual({ status: "no-key" });
-    expect(searchSubtitlesImpl).not.toHaveBeenCalled();
-    vi.unstubAllEnvs();
-  });
-
-  it("search passes the parsed release through and returns the hits", async () => {
-    vi.stubEnv("TORLINK_SUBTITLE_KEY", "");
-    const searchSubtitlesImpl = vi.fn(async () => ({
-      ok: true as const,
-      hits: [{ id: "111", filename: "Kepler.S02E04", language: "en", label: "English" }],
-    }));
-    const res = await handleWebApi(
-      deps({ loadConfigImpl: withConfig({ subtitleApiKey: "KEY" }), searchSubtitlesImpl }),
-      "POST",
-      "/api/subtitles/search",
-      NO_QUERY,
-      undefined,
-      JSON.stringify({ title: "Kepler", season: 2, episode: 4 }),
-    );
-    expect(searchSubtitlesImpl).toHaveBeenCalledWith({ title: "Kepler", season: 2, episode: 4 }, "KEY");
-    expect(res.json).toEqual({
-      status: "ok",
-      hits: [{ id: "111", filename: "Kepler.S02E04", language: "en", label: "English" }],
-    });
-    vi.unstubAllEnvs();
+    expect(res.json).toEqual({ status: "error", error: "Couldn't reach the subtitle service" });
   });
 
   it("search rejects a missing title", async () => {
@@ -4780,49 +4787,31 @@ describe("subtitle routes", () => {
     expect(res.status).toBe(400);
   });
 
-  it("download is an error, not a JSON 200, when there is no key", async () => {
-    vi.stubEnv("TORLINK_SUBTITLE_KEY", "");
+  it("download relays the resolver's refusal as an error status, not a JSON 200", async () => {
+    const resolveSubtitleDownloadImpl = vi.fn(async () => ({
+      ok: false as const,
+      status: 400,
+      error: "downloading from OpenSubtitles needs an account",
+    }));
     const res = await handleWebApi(
-      deps({ loadConfigImpl: withConfig({}) }),
+      deps({ loadConfigImpl: withConfig({ subtitleApiKey: "KEY" }), resolveSubtitleDownloadImpl }),
       "GET",
       "/api/subtitles/download",
       new URLSearchParams({ id: "111" }),
       undefined,
       "",
     );
+    expect(resolveSubtitleDownloadImpl).toHaveBeenCalledWith("111", "KEY", null);
     expect(res.status).toBe(400);
-    expect(res.json).toMatchObject({ error: expect.stringContaining("key") });
-    vi.unstubAllEnvs();
+    expect(res.json).toMatchObject({ error: expect.stringContaining("account") });
   });
 
-  it("download says an account is needed when only the key is set", async () => {
-    vi.stubEnv("TORLINK_SUBTITLE_KEY", "");
-    vi.stubEnv("TORLINK_SUBTITLE_USER", "");
-    vi.stubEnv("TORLINK_SUBTITLE_PASSWORD", "");
-    const subtitleDownloadUrlImpl = vi.fn();
-    const res = await handleWebApi(
-      deps({ loadConfigImpl: withConfig({ subtitleApiKey: "KEY" }), subtitleDownloadUrlImpl }),
-      "GET",
-      "/api/subtitles/download",
-      new URLSearchParams({ id: "111" }),
-      undefined,
-      "",
-    );
-    expect(res.status).toBe(400);
-    expect(res.json).toMatchObject({ error: expect.stringContaining("subtitleUsername") });
-    expect(subtitleDownloadUrlImpl).not.toHaveBeenCalled();
-    vi.unstubAllEnvs();
-  });
-
-  it("download is a 404 when OpenSubtitles issues no link", async () => {
-    vi.stubEnv("TORLINK_SUBTITLE_KEY", "");
-    vi.stubEnv("TORLINK_SUBTITLE_USER", "");
-    vi.stubEnv("TORLINK_SUBTITLE_PASSWORD", "");
-    const subtitleDownloadUrlImpl = vi.fn(async () => null);
+  it("download hands the resolver the key and login from config", async () => {
+    const resolveSubtitleDownloadImpl = vi.fn(async () => ({ ok: false as const, status: 404, error: "subtitle not found" }));
     const res = await handleWebApi(
       deps({
         loadConfigImpl: withConfig({ subtitleApiKey: "KEY", subtitleUsername: "u", subtitlePassword: "p" }),
-        subtitleDownloadUrlImpl,
+        resolveSubtitleDownloadImpl,
       }),
       "GET",
       "/api/subtitles/download",
@@ -4830,8 +4819,12 @@ describe("subtitle routes", () => {
       undefined,
       "",
     );
-    expect(subtitleDownloadUrlImpl).toHaveBeenCalledWith("111", "KEY", { username: "u", password: "p" });
+    expect(resolveSubtitleDownloadImpl).toHaveBeenCalledWith("111", "KEY", { username: "u", password: "p" });
     expect(res.status).toBe(404);
-    vi.unstubAllEnvs();
+  });
+
+  it("download requires an id", async () => {
+    const res = await handleWebApi(deps(), "GET", "/api/subtitles/download", NO_QUERY, undefined, "");
+    expect(res.status).toBe(400);
   });
 });

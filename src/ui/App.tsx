@@ -45,7 +45,7 @@ import { subtitleArgs } from "../util/subtitleFlags";
 import { parseRelease } from "../util/release";
 import { torlinkFetch, USER_AGENT } from "../util/net";
 import { srtToVtt, decodeSubtitle } from "../util/srtToVtt";
-import { searchSubtitles, subtitleDownloadUrl } from "../integrations/subtitles/opensubtitles";
+import { findSubtitles, resolveSubtitleDownload } from "../integrations/subtitles";
 import type { ResolvedFile } from "../integrations/debrid/realdebrid";
 import { streamTorrent, type TorrentStreamSession } from "../integrations/torrentStream";
 import { postEvent, claimReccAccount } from "../recc/client";
@@ -1534,11 +1534,8 @@ export function App({
   const openSubtitleSearch = useCallback(
     (name: string) => {
       if (!config) return;
+      // Keyless by default; an OpenSubtitles key only adds a fallback.
       const apiKey = resolveSubtitleApiKey(config);
-      if (!apiKey) {
-        setNotice("Set an OpenSubtitles key first — add subtitleApiKey to your config.");
-        return;
-      }
       const parsed = parseRelease(name);
       if (!parsed || !parsed.title) {
         setNotice("No title in that name to search for.");
@@ -1551,7 +1548,7 @@ export function App({
       if (parsed.season !== undefined) query.season = parsed.season;
       if (parsed.episode !== undefined) query.episode = parsed.episode;
       setSubtitlePrompt({ title: parsed.title, view: { kind: "loading" } });
-      void searchSubtitles(query, apiKey).then((result) => {
+      void findSubtitles(query, apiKey).then((result) => {
         if (!result.ok) {
           setSubtitlePrompt({ title: parsed.title, view: { kind: "error", message: result.error } });
           return;
@@ -1578,20 +1575,18 @@ export function App({
   const downloadSubtitle = useCallback(
     async (row: SubtitleRow) => {
       if (!config) return;
-      const apiKey = resolveSubtitleApiKey(config);
-      if (!apiKey) return;
       setSubtitlePrompt(null);
       setNotice(`Downloading ${row.label} subtitle…`);
-      const login = resolveSubtitleLogin(config);
-      if (!login) {
-        setNotice("Downloading needs an OpenSubtitles account — add subtitleUsername and subtitlePassword to your config.");
+      const target = await resolveSubtitleDownload(
+        row.id,
+        resolveSubtitleApiKey(config),
+        resolveSubtitleLogin(config),
+      );
+      if (!target.ok) {
+        setNotice(`Could not get that subtitle: ${target.error}.`);
         return;
       }
-      const url = await subtitleDownloadUrl(row.id, apiKey, login);
-      if (!url) {
-        setNotice("Could not find that subtitle.");
-        return;
-      }
+      const url = target.url;
       try {
         const res = await torlinkFetch(url, {
           signal: AbortSignal.timeout(15_000),

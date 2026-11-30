@@ -142,10 +142,11 @@ import type {
   SubtitleHitWire,
 } from "./wire";
 import {
-  searchSubtitles,
-  subtitleDownloadUrl,
+  findSubtitles,
+  resolveSubtitleDownload,
+  type SubtitleDownload,
   type SubtitleSearchResult,
-} from "../integrations/subtitles/opensubtitles";
+} from "../integrations/subtitles";
 import { torlinkFetch, USER_AGENT } from "../util/net";
 import { srtToVtt, decodeSubtitle } from "../util/srtToVtt";
 import { MAX_SUBTITLE_BYTES } from "./stream";
@@ -282,7 +283,7 @@ export interface WebDeps {
    */
   checkCachedImpl?: (provider: DebridProviderId, token: string, hashes: string[]) => Promise<Set<string>>;
   /**
-   * OpenSubtitles search, for `POST /api/subtitles/search`. Injected to keep
+   * Subtitle search, for `POST /api/subtitles/search`. Injected to keep
    * tests off the network; defaults to the real client in
    * src/integrations/subtitles/opensubtitles.ts.
    */
@@ -291,15 +292,15 @@ export interface WebDeps {
     apiKey: string,
   ) => Promise<SubtitleSearchResult>;
   /**
-   * The signed download URL for one OpenSubtitles id, for
+   * Resolves one subtitle id to a URL to fetch, for
    * `GET /api/subtitles/download?id=…`. Injected for the same reason as
    * searchSubtitlesImpl.
    */
-  subtitleDownloadUrlImpl?: (
+  resolveSubtitleDownloadImpl?: (
     id: string,
     apiKey: string,
     login: { username: string; password: string } | null,
-  ) => Promise<string | null>;
+  ) => Promise<SubtitleDownload>;
 }
 
 /** The path a client fetches to read one file of a session: `/stream/:sid/:idx`. */
@@ -892,10 +893,10 @@ export function sourcesResponse(config: Config, health: Map<SourceId, Health>, n
     // the browser must agree with the TUI about whether artwork is available,
     // and the TUI resolves it the same way.
     omdbConfigured: resolveOmdbApiKey(config) !== "",
-    // resolveSubtitleApiKey, not config.subtitleApiKey, so TORLINK_SUBTITLE_KEY
-    // counts — the browser must agree with the TUI about whether subtitle search
-    // is available, and the TUI resolves it the same way.
-    subtitlesConfigured: resolveSubtitleApiKey(config) !== "",
+    // Keyless search works with no setup, so this is always true. The key only
+    // adds the OpenSubtitles API as a fallback. Kept on the wire so the player's
+    // gate (shouldOfferSubtitleSearch) stays one honest condition.
+    subtitlesConfigured: true,
     // resolveReccConfig, not config.reccUrl, so TORLINK_RECC_URL counts — the
     // browser must agree with the TUI about whether reccd is on, and the TUI
     // resolves it the same way. A boolean, never the URL or the token.
@@ -2198,12 +2199,11 @@ async function checkCached(deps: WebDeps, bodyText: string): Promise<WebResponse
 // names the user's account to OpenSubtitles) never reaches the client.
 
 /**
- * `POST /api/subtitles/search` — subtitles for a title, from OpenSubtitles.
+ * `POST /api/subtitles/search` — subtitles for a title.
  *
  * The body carries the parsed release: `{ title, year?, season?, episode? }`.
  * The answer is a `SubtitleSearchResponse`: `status: "ok"` with `hits`, or
- * `"no-key"` (the feature is configured off), or `"error"` with a message
- * written to be read on the player page.
+ * `"error"` with a message written to be read on the player page.
  */
 async function subtitlesSearch(deps: WebDeps, bodyText: string): Promise<WebResponse> {
   const body = parseObjectBody(bodyText);
@@ -2214,18 +2214,11 @@ async function subtitlesSearch(deps: WebDeps, bodyText: string): Promise<WebResp
   const season = typeof body.season === "number" ? body.season : undefined;
   const episode = typeof body.episode === "number" ? body.episode : undefined;
 
+  // The key is optional: with none, search is keyless (see integrations/subtitles).
   const config = await (deps.loadConfigImpl ?? loadConfig)();
   const apiKey = resolveSubtitleApiKey(config);
-  if (!apiKey) {
-    // 200 with its own status, not a 500: nothing is broken, the user simply
-    // has no key. The player page renders this as a setup hint, not a failure.
-    const out: SubtitleSearchResponse = { status: "no-key" };
-    return { status: 200, json: out };
-  }
 
-  const result = await (deps.searchSubtitlesImpl ??
-    ((q: { title: string; year?: number; season?: number; episode?: number }, k: string) =>
-      searchSubtitles(q, k)))(
+  const result = await (deps.searchSubtitlesImpl ?? findSubtitles)(
     { title, ...(year !== undefined ? { year } : {}), ...(season !== undefined ? { season } : {}), ...(episode !== undefined ? { episode } : {}) },
     apiKey,
   );
@@ -2249,9 +2242,9 @@ async function subtitlesSearch(deps: WebDeps, bodyText: string): Promise<WebResp
 /**
  * `GET /api/subtitles/download?id=…` — one subtitle, as WebVTT.
  *
- * Resolves the id to OpenSubtitles' signed URL, fetches the bytes server-side,
+ * Resolves the id to a download URL, fetches the bytes server-side,
  * converts SRT to WebVTT (the browser's `<track>` accepts only WebVTT), and
- * returns the text. The signed URL is a credential and never crosses the wire;
+ * returns the text. The URL (a credential, for the OpenSubtitles API) never crosses the wire;
  * the client only ever sees the converted subtitle.
  */
 async function subtitlesDownload(deps: WebDeps, query: URLSearchParams): Promise<WebResponse> {
@@ -2259,24 +2252,14 @@ async function subtitlesDownload(deps: WebDeps, query: URLSearchParams): Promise
   if (!id) return { status: 400, json: { error: "id is required" } };
 
   const config = await (deps.loadConfigImpl ?? loadConfig)();
-  const apiKey = resolveSubtitleApiKey(config);
-  // This route's success body is WebVTT, so the failures are errors, not the
-  // search route's `{ status: "no-key" }` JSON.
-  if (!apiKey) {
-    return { status: 400, json: { error: "no OpenSubtitles key configured" } };
-  }
-  const login = resolveSubtitleLogin(config);
-  if (!login) {
-    return {
-      status: 400,
-      json: { error: "downloading subtitles needs an OpenSubtitles account: set subtitleUsername and subtitlePassword in the config" },
-    };
-  }
-
-  const url = await (deps.subtitleDownloadUrlImpl ?? subtitleDownloadUrl)(id, apiKey, login);
-  if (!url) {
-    return { status: 404, json: { error: "subtitle not found" } };
-  }
+  // This route's success body is WebVTT, so every failure is an error status.
+  const target = await (deps.resolveSubtitleDownloadImpl ?? resolveSubtitleDownload)(
+    id,
+    resolveSubtitleApiKey(config),
+    resolveSubtitleLogin(config),
+  );
+  if (!target.ok) return { status: target.status, json: { error: target.error } };
+  const url = target.url;
 
   // Fetch the bytes through the shared fetch so a custom-DNS dispatcher is
   // honoured, with a bound so a stalled upstream cannot hold the socket open
