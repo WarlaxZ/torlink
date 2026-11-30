@@ -1,4 +1,4 @@
-// Subtitle search against the OpenSubtitles v2 API.
+// Subtitle search against the OpenSubtitles REST API (api.opensubtitles.com/api/v1).
 //
 // A third-party service, like OMDb: the user supplies their own free API key
 // (from opensubtitles.org), and without one the feature is simply absent rather
@@ -6,30 +6,32 @@
 // module deliberately mirrors in shape so every caller handles one result union.
 //
 // WHY OPENSUBTITLES. It is the de facto standard subtitle index, it covers the
-// same releases torlink searches (scene naming and all), and its v2 API is the
+// same releases torlink searches (scene naming and all), and its REST API is the
 // only widely-used subtitle API that is both reliable and returns direct
-// download URLs. The cost is the key: it is free but required, so the key is
+// download links. The cost is the key: it is free but required, so the key is
 // optional in config and the whole feature hides when it is absent.
 //
 // DEPENDENCY-FREE in the way that matters here: it imports only `src/util/net`
-// (for the FetchImpl type and the shared USER_AGENT) and `src/util/logger`. No
+// (for the FetchImpl type) and `src/util/logger`. No
 // `node:*` beyond what those already pull, so it runs in the daemon and could be
 // reached from the web layer without a build break.
 import type { FetchImpl } from "../../util/net";
-import { USER_AGENT } from "../../util/net";
 import { log } from "../../util/logger";
 
-const ENDPOINT = "https://api.opensubtitles.org/v2/subtitles";
+const BASE = "https://api.opensubtitles.com/api/v1";
+// OpenSubtitles requires an identifying "AppName vX" User-Agent and blocks
+// generic ones, so this does not reuse the shared USER_AGENT.
+const OS_USER_AGENT = "torlink v1";
 
 /** One downloadable subtitle the search returned. */
 export interface SubtitleHit {
-  /** OpenSubtitles' numeric id, as a string — the download route keys on it. */
+  /** The file id (`files[0].file_id`) as a string — the download route keys on it. */
   id: string;
-  /** The file's name as the index lists it ("Kepler.S02E04.1080p.English.srt"). */
+  /** The release the subtitle was made for ("Kepler.S02E04.1080p.WEB-DL"). */
   filename: string;
-  /** BCP-47-ish language code ("en"), or "" when the index gave none. */
+  /** Two-letter language code ("en"), or "" when the index gave none. */
   language: string;
-  /** Human label for a track menu: "English", "English (forced)". */
+  /** Human label for a track menu: "English", "English (SDH)". */
   label: string;
   /** The release's year, when the index reported one. */
   year?: number;
@@ -43,9 +45,7 @@ export type SubtitleSearchResult =
 
 /**
  * What to search for. A film sends `title` (+ optional `year`); an episode
- * sends `title` + `season` + `episode` (+ optional `year`). The two shapes are
- * one union because the player page has exactly one of them at a time: it
- * parsed the release name and knows whether it is a film or an episode.
+ * sends `title` + `season` + `episode` (+ optional `year`).
  */
 export interface SubtitleQuery {
   title: string;
@@ -54,74 +54,46 @@ export interface SubtitleQuery {
   episode?: number;
 }
 
-interface OsSubtitleFile {
-  url?: string | null;
-  extension?: string | null;
+/** OpenSubtitles account credentials, needed only to download. */
+export interface SubtitleLogin {
+  username: string;
+  password: string;
 }
 
-interface OsSubtitleAttributes {
-  id?: number | string | null;
-  fileName?: string | null;
-  languages?: string | null;
-  movieYear?: number | null;
-  imdbID?: string | null;
-  features?: string | null;
-  hearingImpaired?: number | null;
+interface OsFile {
+  file_id?: number | null;
+  file_name?: string | null;
 }
 
-interface OsSubtitle {
-  attributes?: OsSubtitleAttributes | null;
-  files?: OsSubtitleFile[] | null;
+interface OsAttributes {
+  language?: string | null;
+  release?: string | null;
+  hearing_impaired?: boolean | null;
+  foreign_parts_only?: boolean | null;
+  feature_details?: { year?: number | null; imdb_id?: number | null } | null;
+  files?: OsFile[] | null;
 }
 
 interface OsResponse {
-  data?: { subtitles?: OsSubtitle[] | null } | null;
-  errors?: unknown;
+  data?: { attributes?: OsAttributes | null }[] | null;
 }
 
-function isOsResponse(v: unknown): v is OsResponse {
+function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null;
 }
 
-/**
- * Map an OpenSubtitles language string to a BCP-47 code and a label.
- *
- * The API returns a comma-separated list of ISO 639-2/T codes ("eng,spa"). We
- * take the FIRST (the primary language) and map it to the two-letter code the
- * rest of this codebase uses (`subtitleFiles.ts` builds `<track srclang>` from
- * the same codes). Unrecognised codes pass through lowercased rather than being
- * dropped — a language we do not name is still a language the user may read.
- */
-const OS_LANG_TO_CODE: Record<string, string> = {
-  eng: "en", spa: "es", por: "pt", fre: "fr", deu: "de", ita: "it", dut: "nl",
-  pol: "pl", rus: "ru", jpn: "ja", kor: "ko", chi: "zh", ara: "ar", swe: "sv",
-  dan: "da", nor: "no", fin: "fi", tur: "tr",
+/** Display names for the language codes the API returns (ISO 639-1). */
+const LANG_LABEL: Record<string, string> = {
+  en: "English", es: "Spanish", pt: "Portuguese", fr: "French", de: "German",
+  it: "Italian", nl: "Dutch", pl: "Polish", ru: "Russian", ja: "Japanese",
+  ko: "Korean", zh: "Chinese", ar: "Arabic", sv: "Swedish", da: "Danish",
+  no: "Norwegian", fi: "Finnish", tr: "Turkish",
 };
 
-const OS_LANG_TO_LABEL: Record<string, string> = {
-  eng: "English", spa: "Spanish", por: "Portuguese", fre: "French", deu: "German",
-  ita: "Italian", dut: "Dutch", pol: "Polish", rus: "Russian", jpn: "Japanese",
-  kor: "Korean", chi: "Chinese", ara: "Arabic", swe: "Swedish", dan: "Danish",
-  nor: "Norwegian", fin: "Finnish", tur: "Turkish",
-};
-
-function parseLanguage(raw: string | null | undefined): { code: string; label: string } {
-  const first = (raw ?? "").split(",")[0]?.trim().toLowerCase() ?? "";
-  if (!first) return { code: "", label: "" };
-  const code = OS_LANG_TO_CODE[first] ?? first;
-  const label = OS_LANG_TO_LABEL[first] ?? first;
-  return { code, label };
-}
-
-/**
- * Whether the index marked this subtitle as "forced" or "SDH", so the label can
- * say so — the same distinction `subtitleFiles.ts` makes for sibling files.
- */
-function featureSuffix(features: string | null | undefined): string {
-  const f = (features ?? "").toLowerCase();
-  if (f.includes("forced")) return " (forced)";
-  if (f.includes("sdh")) return " (SDH)";
-  return "";
+function labelFor(attrs: OsAttributes, code: string): string {
+  const name = LANG_LABEL[code] ?? code;
+  const suffix = attrs.foreign_parts_only ? " (forced)" : attrs.hearing_impaired ? " (SDH)" : "";
+  return name ? `${name}${suffix}` : suffix.trim() || "Subtitle";
 }
 
 /**
@@ -130,8 +102,7 @@ function featureSuffix(features: string | null | undefined): string {
  *
  * Returns `{ ok: false }` rather than throwing on every failure mode — no key,
  * network down, an unexpected shape — mirroring `fetchTitleMetaByName`. The
- * error strings are written to be read by a person on the player page, not by a
- * log line.
+ * error strings are written to be read by a person on the player page.
  */
 export async function searchSubtitles(
   query: SubtitleQuery,
@@ -143,58 +114,50 @@ export async function searchSubtitles(
   if (!title) return { ok: false, error: "No title to search for" };
 
   const fetchImpl = opts.fetchImpl ?? (fetch as FetchImpl);
-  // The v2 API takes the query as JSON in the body. `query` is the title; the
-  // year, season and episode sharpen it. A film sends no season/episode.
-  const body: Record<string, unknown> = { query: title };
-  if (query.year !== undefined) body.movieYear = query.year;
+  // The API 301-redirects any query string whose parameters are not lowercase
+  // and in alphabetical order, so build it in that order.
+  const params = new URLSearchParams();
   if (query.season !== undefined && query.episode !== undefined) {
-    body.episode = query.episode;
+    params.set("episode_number", String(query.episode));
   }
-  // The v2 API has no dedicated season field in the search body; the episode
-  // number plus the title is what disambiguates. (Season is sent for clarity
-  // and future-proofing; the API ignores unknown fields.)
-  if (query.season !== undefined) body.season = query.season;
+  params.set("query", title);
+  if (query.season !== undefined && query.episode !== undefined) {
+    params.set("season_number", String(query.season));
+  }
+  if (query.year !== undefined) params.set("year", String(query.year));
 
   try {
-    const res = await fetchImpl(ENDPOINT, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "Api-Key": apiKey,
-        "User-Agent": USER_AGENT,
-      },
-      body: JSON.stringify(body),
+    const res = await fetchImpl(`${BASE}/subtitles?${params.toString()}`, {
+      method: "GET",
+      headers: { Accept: "application/json", "Api-Key": apiKey, "User-Agent": OS_USER_AGENT },
       signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
     });
-    if (res.status === 401) return { ok: false, error: "OpenSubtitles rejected the key" };
+    if (res.status === 401 || res.status === 403) return { ok: false, error: "OpenSubtitles rejected the key" };
     if (res.status === 429) return { ok: false, error: "OpenSubtitles is rate-limiting — try again shortly" };
     if (!res.ok) return { ok: false, error: `OpenSubtitles unavailable (HTTP ${res.status})` };
     const parsed: unknown = await res.json();
-    if (!isOsResponse(parsed)) return { ok: false, error: "Unexpected response from OpenSubtitles" };
-    const subs = parsed.data?.subtitles ?? [];
+    if (!isObject(parsed)) return { ok: false, error: "Unexpected response from OpenSubtitles" };
+    const rows = (parsed as OsResponse).data ?? [];
     const hits: SubtitleHit[] = [];
-    for (const sub of subs) {
-      const attrs = sub.attributes;
-      const id = attrs?.id != null ? String(attrs.id) : "";
-      if (!id) continue;
-      const { code, label } = parseLanguage(attrs?.languages);
-      const features = featureSuffix(attrs?.features);
-      const year = typeof attrs?.movieYear === "number" ? attrs.movieYear : undefined;
-      const imdbId = attrs?.imdbID ? String(attrs.imdbID) : undefined;
+    for (const row of rows) {
+      const attrs = row.attributes;
+      const file = attrs?.files?.[0];
+      if (!attrs || file?.file_id == null) continue;
+      const code = (attrs.language ?? "").trim().toLowerCase();
+      const year = attrs.feature_details?.year;
+      const imdb = attrs.feature_details?.imdb_id;
       hits.push({
-        id,
-        filename: attrs?.fileName ?? "",
+        id: String(file.file_id),
+        filename: attrs.release || file.file_name || "",
         language: code,
-        label: label ? `${label}${features}` : features.trim() || "Subtitle",
-        year,
-        imdbId,
+        label: labelFor(attrs, code),
+        year: typeof year === "number" ? year : undefined,
+        imdbId: imdb ? `tt${String(imdb).padStart(7, "0")}` : undefined,
       });
     }
-    // Most relevant first: the API already ranks by relevance, but a stable
-    // secondary sort by language (English first) makes the list predictable when
-    // relevance is a tie.
-    hits.sort((a, b) => (a.language === "en" ? -1 : 0) - (b.language === "en" ? -1 : 0));
+    // English first, otherwise the API's own relevance order. Array#sort is
+    // stable, so ties keep that order.
+    hits.sort((a, b) => Number(b.language === "en") - Number(a.language === "en"));
     return { ok: true, hits };
   } catch (err) {
     log.debug(`subtitles: failed to reach OpenSubtitles: ${err instanceof Error ? err.message : String(err)}`);
@@ -203,37 +166,43 @@ export async function searchSubtitles(
 }
 
 /**
- * The direct download URL for one hit.
+ * The download link for one hit (`id` is the file id from `searchSubtitles`).
  *
- * The v2 API's `files[].url` is a short-lived signed URL. Rather than expose
- * the parsing here, the download ROUTE re-queries the API by id and follows the
- * URL server-side, so the browser never sees the signed URL (which is a
- * credential, like a debrid link) and never talks to OpenSubtitles directly.
- * This helper exists so the route has one place to ask "where are the bytes".
+ * `POST /download` returns a short-lived link. OpenSubtitles only issues one to
+ * a logged-in account, so a `login` is required; without it this returns null.
+ * The caller fetches the link server-side, so the browser never sees it.
  */
 export async function subtitleDownloadUrl(
   id: string,
   apiKey: string,
+  login: SubtitleLogin | null,
   opts: { fetchImpl?: FetchImpl; timeoutMs?: number } = {},
 ): Promise<string | null> {
-  if (!apiKey || !id) return null;
+  const fileId = Number(id);
+  if (!apiKey || !login || !Number.isInteger(fileId) || fileId <= 0) return null;
   const fetchImpl = opts.fetchImpl ?? (fetch as FetchImpl);
+  const base = { "Content-Type": "application/json", Accept: "application/json", "Api-Key": apiKey, "User-Agent": OS_USER_AGENT };
   try {
-    const res = await fetchImpl(`${ENDPOINT}/${encodeURIComponent(id)}`, {
-      method: "GET",
-      headers: {
-        Accept: "application/json",
-        "Api-Key": apiKey,
-        "User-Agent": USER_AGENT,
-      },
+    const loginRes = await fetchImpl(`${BASE}/login`, {
+      method: "POST",
+      headers: base,
+      body: JSON.stringify({ username: login.username, password: login.password }),
+      signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
+    });
+    if (!loginRes.ok) return null;
+    const loginBody: unknown = await loginRes.json();
+    const token = isObject(loginBody) && typeof loginBody.token === "string" ? loginBody.token : "";
+    if (!token) return null;
+    const res = await fetchImpl(`${BASE}/download`, {
+      method: "POST",
+      headers: { ...base, Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ file_id: fileId, sub_format: "srt" }),
       signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),
     });
     if (!res.ok) return null;
-    const parsed: unknown = await res.json();
-    if (!isOsResponse(parsed)) return null;
-    const sub = parsed.data?.subtitles?.[0];
-    const url = sub?.files?.[0]?.url;
-    return url ?? null;
+    const body: unknown = await res.json();
+    const link = isObject(body) && typeof body.link === "string" ? body.link : "";
+    return link || null;
   } catch {
     return null;
   }

@@ -14,6 +14,7 @@ import {
   resolveReccConfig,
   resolveOmdbApiKey,
   resolveSubtitleApiKey,
+  resolveSubtitleLogin,
   resolveAdultContent,
   resolveAdultScreenshots,
   resolveAdultHistoryVisible,
@@ -1581,7 +1582,12 @@ export function App({
       if (!apiKey) return;
       setSubtitlePrompt(null);
       setNotice(`Downloading ${row.label} subtitle…`);
-      const url = await subtitleDownloadUrl(row.id, apiKey);
+      const login = resolveSubtitleLogin(config);
+      if (!login) {
+        setNotice("Downloading needs an OpenSubtitles account — add subtitleUsername and subtitlePassword to your config.");
+        return;
+      }
+      const url = await subtitleDownloadUrl(row.id, apiKey, login);
       if (!url) {
         setNotice("Could not find that subtitle.");
         return;

@@ -33,6 +33,7 @@ import {
   resolveOwnerEmail,
   resolveReccConfig,
   resolveSubtitleApiKey,
+  resolveSubtitleLogin,
   profileFavourites,
   withProfileFavourites,
   profileSavedSearches,
@@ -294,7 +295,11 @@ export interface WebDeps {
    * `GET /api/subtitles/download?id=…`. Injected for the same reason as
    * searchSubtitlesImpl.
    */
-  subtitleDownloadUrlImpl?: (id: string, apiKey: string) => Promise<string | null>;
+  subtitleDownloadUrlImpl?: (
+    id: string,
+    apiKey: string,
+    login: { username: string; password: string } | null,
+  ) => Promise<string | null>;
 }
 
 /** The path a client fetches to read one file of a session: `/stream/:sid/:idx`. */
@@ -2255,12 +2260,20 @@ async function subtitlesDownload(deps: WebDeps, query: URLSearchParams): Promise
 
   const config = await (deps.loadConfigImpl ?? loadConfig)();
   const apiKey = resolveSubtitleApiKey(config);
+  // This route's success body is WebVTT, so the failures are errors, not the
+  // search route's `{ status: "no-key" }` JSON.
   if (!apiKey) {
-    const out: SubtitleSearchResponse = { status: "no-key" };
-    return { status: 200, json: out };
+    return { status: 400, json: { error: "no OpenSubtitles key configured" } };
+  }
+  const login = resolveSubtitleLogin(config);
+  if (!login) {
+    return {
+      status: 400,
+      json: { error: "downloading subtitles needs an OpenSubtitles account: set subtitleUsername and subtitlePassword in the config" },
+    };
   }
 
-  const url = await (deps.subtitleDownloadUrlImpl ?? subtitleDownloadUrl)(id, apiKey);
+  const url = await (deps.subtitleDownloadUrlImpl ?? subtitleDownloadUrl)(id, apiKey, login);
   if (!url) {
     return { status: 404, json: { error: "subtitle not found" } };
   }

@@ -4731,3 +4731,107 @@ describe("POST /api/add-torrent — a .torrent dropped onto the browser", () => 
     expect(res.status).toBe(401);
   });
 });
+
+describe("subtitle routes", () => {
+  const NO_QUERY = new URLSearchParams();
+  const withConfig = (over: Partial<typeof defaultConfig>) => async () => ({ ...defaultConfig, ...over });
+
+  it("search answers no-key (not an error) when no OpenSubtitles key is set", async () => {
+    vi.stubEnv("TORLINK_SUBTITLE_KEY", "");
+    const searchSubtitlesImpl = vi.fn();
+    const res = await handleWebApi(
+      deps({ loadConfigImpl: withConfig({}), searchSubtitlesImpl }),
+      "POST",
+      "/api/subtitles/search",
+      NO_QUERY,
+      undefined,
+      JSON.stringify({ title: "Kepler" }),
+    );
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual({ status: "no-key" });
+    expect(searchSubtitlesImpl).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
+  it("search passes the parsed release through and returns the hits", async () => {
+    vi.stubEnv("TORLINK_SUBTITLE_KEY", "");
+    const searchSubtitlesImpl = vi.fn(async () => ({
+      ok: true as const,
+      hits: [{ id: "111", filename: "Kepler.S02E04", language: "en", label: "English" }],
+    }));
+    const res = await handleWebApi(
+      deps({ loadConfigImpl: withConfig({ subtitleApiKey: "KEY" }), searchSubtitlesImpl }),
+      "POST",
+      "/api/subtitles/search",
+      NO_QUERY,
+      undefined,
+      JSON.stringify({ title: "Kepler", season: 2, episode: 4 }),
+    );
+    expect(searchSubtitlesImpl).toHaveBeenCalledWith({ title: "Kepler", season: 2, episode: 4 }, "KEY");
+    expect(res.json).toEqual({
+      status: "ok",
+      hits: [{ id: "111", filename: "Kepler.S02E04", language: "en", label: "English" }],
+    });
+    vi.unstubAllEnvs();
+  });
+
+  it("search rejects a missing title", async () => {
+    const res = await handleWebApi(deps(), "POST", "/api/subtitles/search", NO_QUERY, undefined, "{}");
+    expect(res.status).toBe(400);
+  });
+
+  it("download is an error, not a JSON 200, when there is no key", async () => {
+    vi.stubEnv("TORLINK_SUBTITLE_KEY", "");
+    const res = await handleWebApi(
+      deps({ loadConfigImpl: withConfig({}) }),
+      "GET",
+      "/api/subtitles/download",
+      new URLSearchParams({ id: "111" }),
+      undefined,
+      "",
+    );
+    expect(res.status).toBe(400);
+    expect(res.json).toMatchObject({ error: expect.stringContaining("key") });
+    vi.unstubAllEnvs();
+  });
+
+  it("download says an account is needed when only the key is set", async () => {
+    vi.stubEnv("TORLINK_SUBTITLE_KEY", "");
+    vi.stubEnv("TORLINK_SUBTITLE_USER", "");
+    vi.stubEnv("TORLINK_SUBTITLE_PASSWORD", "");
+    const subtitleDownloadUrlImpl = vi.fn();
+    const res = await handleWebApi(
+      deps({ loadConfigImpl: withConfig({ subtitleApiKey: "KEY" }), subtitleDownloadUrlImpl }),
+      "GET",
+      "/api/subtitles/download",
+      new URLSearchParams({ id: "111" }),
+      undefined,
+      "",
+    );
+    expect(res.status).toBe(400);
+    expect(res.json).toMatchObject({ error: expect.stringContaining("subtitleUsername") });
+    expect(subtitleDownloadUrlImpl).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
+  it("download is a 404 when OpenSubtitles issues no link", async () => {
+    vi.stubEnv("TORLINK_SUBTITLE_KEY", "");
+    vi.stubEnv("TORLINK_SUBTITLE_USER", "");
+    vi.stubEnv("TORLINK_SUBTITLE_PASSWORD", "");
+    const subtitleDownloadUrlImpl = vi.fn(async () => null);
+    const res = await handleWebApi(
+      deps({
+        loadConfigImpl: withConfig({ subtitleApiKey: "KEY", subtitleUsername: "u", subtitlePassword: "p" }),
+        subtitleDownloadUrlImpl,
+      }),
+      "GET",
+      "/api/subtitles/download",
+      new URLSearchParams({ id: "111" }),
+      undefined,
+      "",
+    );
+    expect(subtitleDownloadUrlImpl).toHaveBeenCalledWith("111", "KEY", { username: "u", password: "p" });
+    expect(res.status).toBe(404);
+    vi.unstubAllEnvs();
+  });
+});
