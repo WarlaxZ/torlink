@@ -87,6 +87,8 @@ export interface SubtitleResultRow {
   id: string;
   label: string;
   filename: string;
+  /** Two-letter language code, for the track's `srclang`; "" when unknown. */
+  language: string;
   /** True for the first English hit only — floated to the top and marked. */
   preferred: boolean;
 }
@@ -107,6 +109,7 @@ export function subtitleResultRows(response: SubtitleSearchResponse): SubtitleRe
       id: h.id,
       label: h.label,
       filename: h.filename,
+      language: h.language,
       preferred: i === firstEnglish,
     }));
   }

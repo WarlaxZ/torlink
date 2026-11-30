@@ -279,7 +279,7 @@ function renderSubtitleResults(response: SubtitleSearchResponse): void {
     }
     b.title = row.filename;
     b.addEventListener("click", () => {
-      void attachSubtitle(row.id, row.label);
+      void attachSubtitle(row.id, row.label, row.language);
     });
     nodes.push(b);
   }
@@ -291,12 +291,12 @@ function renderSubtitleResults(response: SubtitleSearchResponse): void {
  * Download one subtitle as WebVTT and attach it as a <track>.
  *
  * The download goes through the server (/api/subtitles/download?id=…), which
- * follows OpenSubtitles' signed URL and converts SRT to WebVTT — the browser
- * never sees the signed URL and never talks to OpenSubtitles directly. On
+ * fetches the subtitle and converts SRT to WebVTT — the browser never sees the
+ * upstream URL and never talks to the subtitle provider directly. On
  * success the track is added to the current video and selected, so the user
  * sees the subtitles immediately rather than hunting for them in the menu.
  */
-async function attachSubtitle(id: string, label: string): Promise<void> {
+async function attachSubtitle(id: string, label: string, language: string): Promise<void> {
   const token = readStoredToken();
   if (!token) return;
   showNotice(`Loading ${label} subtitles…`);
@@ -317,7 +317,10 @@ async function attachSubtitle(id: string, label: string): Promise<void> {
       track.kind = "subtitles";
       track.src = url;
       track.label = label;
-      track.srclang = "";
+      track.srclang = language;
+      // Picking a second result replaces the first rather than stacking two sets
+      // of captions on screen.
+      for (const old of Array.from(subtitleVideo.textTracks)) old.mode = "disabled";
       subtitleVideo.append(track);
       // Select the new track so the subtitles appear at once. The track list is
       // live; the one we just appended is the last one.

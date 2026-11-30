@@ -72,8 +72,8 @@ describe("subtitleResultRows", () => {
     };
     const rows = subtitleResultRows(res);
     expect(rows).toEqual([
-      { id: "1", label: "English", filename: "en.srt", preferred: true },
-      { id: "2", label: "Spanish", filename: "es.srt", preferred: false },
+      { id: "1", label: "English", filename: "en.srt", language: "en", preferred: true },
+      { id: "2", label: "Spanish", filename: "es.srt", language: "es", preferred: false },
     ]);
   });
 
