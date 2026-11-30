@@ -30,9 +30,9 @@ export interface SubtitleSearchQuery {
  * The search query for a release name, or null when there is no title to search.
  *
  * A film sends title (+ year); an episode sends title + season + episode (+
- * year). A season pack (a season with no episode) sends the season but no
- * episode — OpenSubtitles indexes per-episode, so a season pack searches as the
- * show plus its season, and the user picks the episode from the results.
+ * year). A season pack (a season with no episode) has nothing to look up —
+ * subtitles are per episode — so `shouldOfferSubtitleSearch` hides the button
+ * for it, and the player page names a single episode's file instead.
  */
 export function subtitleQueryFor(releaseName: string): SubtitleSearchQuery | null {
   const parsed = parseRelease(releaseName);
@@ -64,9 +64,10 @@ export function subtitleReleaseNameFor(torrentName: string, filename: string): s
 /**
  * Whether the player page should offer "Find subtitles" at all.
  *
- * Three conditions, all of them: the server says search is available, the file has no renderable sibling
- * subtitles (if it did, the search would be redundant), and the release name
- * parses to a title (otherwise there is nothing to search for).
+ * All of these: the server says search is available; the file has no renderable
+ * sibling subtitles (if it did, the search would be redundant); and the release
+ * name parses to a title, and is not a bare season (subtitles are per episode,
+ * so a season pack has nothing to look up).
  *
  * `hasRenderableSubs` is computed by the caller from `.info` — this module does
  * not take the whole `StreamInfoResponse` because the decision is really about
@@ -79,7 +80,9 @@ export function shouldOfferSubtitleSearch(
 ): boolean {
   if (!subtitlesConfigured) return false;
   if (hasRenderableSubs) return false;
-  return subtitleQueryFor(releaseName) !== null;
+  const query = subtitleQueryFor(releaseName);
+  if (!query) return false;
+  return !(query.season !== undefined && query.episode === undefined);
 }
 
 /** One row in the results list, shaped for the DOM. */

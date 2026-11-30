@@ -143,13 +143,13 @@ import type {
 } from "./wire";
 import {
   findSubtitles,
+  fetchSubtitleBytes,
   resolveSubtitleDownload,
+  type SubtitleBytes,
   type SubtitleDownload,
   type SubtitleSearchResult,
 } from "../integrations/subtitles";
-import { torlinkFetch, USER_AGENT } from "../util/net";
 import { srtToVtt, decodeSubtitle } from "../util/srtToVtt";
-import { MAX_SUBTITLE_BYTES } from "./stream";
 
 export interface WebDeps {
   runtime: Runtime;
@@ -296,6 +296,7 @@ export interface WebDeps {
    * `GET /api/subtitles/download?id=…`. Injected for the same reason as
    * searchSubtitlesImpl.
    */
+  fetchSubtitleBytesImpl?: (url: string) => Promise<SubtitleBytes>;
   resolveSubtitleDownloadImpl?: (
     id: string,
     apiKey: string,
@@ -2261,31 +2262,20 @@ async function subtitlesDownload(deps: WebDeps, query: URLSearchParams): Promise
   if (!target.ok) return { status: target.status, json: { error: target.error } };
   const url = target.url;
 
-  // Fetch the bytes through the shared fetch so a custom-DNS dispatcher is
-  // honoured, with a bound so a stalled upstream cannot hold the socket open
-  // for the life of the process.
-  try {
-    const res = await torlinkFetch(url, {
-      signal: AbortSignal.timeout(15_000),
-      headers: { "User-Agent": USER_AGENT },
-    });
-    if (!res.ok) return { status: 502, json: { error: "could not fetch subtitle" } };
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if (bytes.length > MAX_SUBTITLE_BYTES) {
-      return { status: 413, json: { error: "subtitle too large" } };
-    }
-    const vtt = srtToVtt(decodeSubtitle(bytes));
-    return {
-      status: 200,
-      text: vtt,
-      headers: {
-        "Content-Type": "text/vtt; charset=utf-8",
-        "Cache-Control": "no-store",
-      },
-    };
-  } catch {
-    return { status: 502, json: { error: "could not fetch subtitle" } };
+  // Bounded, redirect-checked fetch (see fetchSubtitleBytes): the URL is a third
+  // party's, and the body must not be buffered unbounded.
+  const got = await (deps.fetchSubtitleBytesImpl ?? fetchSubtitleBytes)(url);
+  if (!got.ok) {
+    return { status: got.error === "subtitle too large" ? 413 : 502, json: { error: got.error } };
   }
+  return {
+    status: 200,
+    text: srtToVtt(decodeSubtitle(got.bytes)),
+    headers: {
+      "Content-Type": "text/vtt; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  };
 }
 
 // ---- casting ----------------------------------------------------------------

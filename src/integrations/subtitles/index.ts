@@ -4,7 +4,7 @@
 // when the user has set a key and the keyless search found nothing or failed.
 // Downloads route on the hit's id: a keyless hit's id is its own `*.strem.io`
 // URL; an OpenSubtitles hit's id is a numeric file id needing key + login.
-import type { FetchImpl } from "../../util/net";
+import { torlinkFetch, USER_AGENT, type FetchImpl } from "../../util/net";
 import {
   searchSubtitles,
   subtitleDownloadUrl,
@@ -54,4 +54,91 @@ export async function resolveSubtitleDownload(
   }
   const url = await subtitleDownloadUrl(id, apiKey, login, opts);
   return url ? { ok: true, url } : { ok: false, status: 404, error: "subtitle not found" };
+}
+
+/** A subtitle is at most a few MiB; anything bigger is not one. */
+export const MAX_SUBTITLE_DOWNLOAD_BYTES = 4 * 1024 * 1024;
+const MAX_REDIRECTS = 3;
+
+/**
+ * Whether `url` may be fetched as a subtitle: https, on a named host (no IP
+ * literal, no localhost). The URL came from a third party (the keyless proxy's
+ * list, or OpenSubtitles' download link) and the fetch runs on the user's
+ * machine, so a redirect to a LAN or loopback address must not be followed.
+ */
+function isPublicHttpsUrl(url: URL): boolean {
+  if (url.protocol !== "https:") return false;
+  const host = url.hostname.toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return false;
+  if (host.startsWith("[") || /^\d+(\.\d+){3}$/.test(host)) return false;
+  return host.includes(".");
+}
+
+export type SubtitleBytes = { ok: true; bytes: Uint8Array } | { ok: false; error: string };
+
+/**
+ * Download a subtitle with a hard size cap and a checked redirect chain.
+ *
+ * Redirects are followed by hand so every hop is re-checked (`fetch` would
+ * follow one to anywhere), and the body is read as a stream and abandoned the
+ * moment it passes the cap, so a huge or endless response cannot fill memory
+ * before a size check runs.
+ */
+export async function fetchSubtitleBytes(
+  url: string,
+  opts: { fetchImpl?: FetchImpl; timeoutMs?: number; maxBytes?: number } = {},
+): Promise<SubtitleBytes> {
+  const fetchImpl = opts.fetchImpl ?? torlinkFetch;
+  const maxBytes = opts.maxBytes ?? MAX_SUBTITLE_DOWNLOAD_BYTES;
+  const signal = AbortSignal.timeout(opts.timeoutMs ?? 15_000);
+  try {
+    let current = url;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      let parsed: URL;
+      try {
+        parsed = new URL(current);
+      } catch {
+        return { ok: false, error: "bad subtitle address" };
+      }
+      if (!isPublicHttpsUrl(parsed)) return { ok: false, error: "subtitle address not allowed" };
+      const res = await fetchImpl(parsed.toString(), {
+        redirect: "manual",
+        signal,
+        headers: { "User-Agent": USER_AGENT },
+      });
+      if (res.status >= 300 && res.status < 400) {
+        const location = res.headers.get("location");
+        if (!location) return { ok: false, error: "could not fetch subtitle" };
+        current = new URL(location, parsed).toString();
+        continue;
+      }
+      if (!res.ok) return { ok: false, error: "could not fetch subtitle" };
+      const declared = Number(res.headers.get("content-length"));
+      if (Number.isFinite(declared) && declared > maxBytes) return { ok: false, error: "subtitle too large" };
+      const reader = res.body?.getReader();
+      if (!reader) return { ok: false, error: "could not fetch subtitle" };
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.length;
+        if (total > maxBytes) {
+          void reader.cancel().catch(() => {});
+          return { ok: false, error: "subtitle too large" };
+        }
+        chunks.push(value);
+      }
+      const bytes = new Uint8Array(total);
+      let at = 0;
+      for (const c of chunks) {
+        bytes.set(c, at);
+        at += c.length;
+      }
+      return { ok: true, bytes };
+    }
+    return { ok: false, error: "too many redirects" };
+  } catch {
+    return { ok: false, error: "could not fetch subtitle" };
+  }
 }

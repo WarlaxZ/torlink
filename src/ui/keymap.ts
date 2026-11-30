@@ -261,7 +261,8 @@ export function footerHints(
     ...(debridLabel ? [{ keys: "r", label: debridLabel }] : []),
     { keys: "v", label: "Stream" },
     { keys: "y", label: "Copy" },
-    { keys: "u", label: "Subs" },
+    // `u` is bound in the detail view only (Results.tsx), so only advertise it there.
+    ...(resultFocus === "detail" ? [{ keys: "u", label: "Subs" }] : []),
     // In the detail view `s` is not bound and `e` is, so the row swaps rather
     // than growing: the footer never advertises a key the current view ignores.
     resultFocus === "detail" ? EXPORT : { keys: "s", label: "Sort" },

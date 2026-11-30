@@ -43,9 +43,9 @@ import { attemptAutoPlay, detectAndPlay, launchPlayer, streamCandidates } from "
 import { preferredSubtitle, subtitlesFor } from "../util/subtitleFiles";
 import { subtitleArgs } from "../util/subtitleFlags";
 import { parseRelease } from "../util/release";
-import { torlinkFetch, USER_AGENT } from "../util/net";
 import { srtToVtt, decodeSubtitle } from "../util/srtToVtt";
-import { findSubtitles, resolveSubtitleDownload } from "../integrations/subtitles";
+import { fetchSubtitleBytes, findSubtitles, resolveSubtitleDownload } from "../integrations/subtitles";
+import { safeSubtitleBase } from "../util/subtitleName";
 import type { ResolvedFile } from "../integrations/debrid/realdebrid";
 import { streamTorrent, type TorrentStreamSession } from "../integrations/torrentStream";
 import { postEvent, claimReccAccount } from "../recc/client";
@@ -1531,6 +1531,14 @@ export function App({
   // loading state and updating it when the fetch settles. The release name is
   // parsed to a title (+ season/episode when present) so an episode searches as
   // an episode rather than as the whole show.
+  // Which search the prompt is waiting on. A search that settles after the user
+  // pressed esc, or after a newer search began, must not repaint the prompt.
+  const subtitleSearchSeq = useRef(0);
+  const closeSubtitlePrompt = useCallback(() => {
+    subtitleSearchSeq.current += 1;
+    setSubtitlePrompt(null);
+  }, []);
+
   const openSubtitleSearch = useCallback(
     (name: string) => {
       if (!config) return;
@@ -1547,8 +1555,16 @@ export function App({
       if (parsed.year !== undefined) query.year = parsed.year;
       if (parsed.season !== undefined) query.season = parsed.season;
       if (parsed.episode !== undefined) query.episode = parsed.episode;
+      // Subtitles are per episode, and a season pack names no episode, so there
+      // is nothing to look up: say how to get there instead of "none found".
+      if (query.season !== undefined && query.episode === undefined) {
+        setNotice("Subtitles are found per episode — open a single episode to search.");
+        return;
+      }
+      const seq = ++subtitleSearchSeq.current;
       setSubtitlePrompt({ title: parsed.title, view: { kind: "loading" } });
       void findSubtitles(query, apiKey).then((result) => {
+        if (seq !== subtitleSearchSeq.current) return; // cancelled or superseded
         if (!result.ok) {
           setSubtitlePrompt({ title: parsed.title, view: { kind: "error", message: result.error } });
           return;
@@ -1586,25 +1602,30 @@ export function App({
         setNotice(`Could not get that subtitle: ${target.error}.`);
         return;
       }
-      const url = target.url;
+      const got = await fetchSubtitleBytes(target.url);
+      if (!got.ok) {
+        setNotice(`Could not download that subtitle: ${got.error}.`);
+        return;
+      }
       try {
-        const res = await torlinkFetch(url, {
-          signal: AbortSignal.timeout(15_000),
-          headers: { "User-Agent": USER_AGENT },
-        });
-        if (!res.ok) {
-          setNotice("Could not download that subtitle.");
-          return;
-        }
-        const bytes = new Uint8Array(await res.arrayBuffer());
-        const vtt = srtToVtt(decodeSubtitle(bytes));
+        const vtt = srtToVtt(decodeSubtitle(got.bytes));
         await fs.mkdir(config.downloadDir, { recursive: true });
         // Name it after the release, not the index's filename, so it sits next
         // to the video with a name the user recognises. A .vtt extension so an
-        // external player picks it up as a subtitle rather than a video.
-        const base = row.filename.replace(/\.(srt|vtt|ass|ssa|sub)$/i, "") || row.label;
-        const outPath = path.join(config.downloadDir, `${base}.vtt`);
-        await fs.writeFile(outPath, vtt, "utf8");
+        // external player picks it up as a subtitle rather than a video. The
+        // name is untrusted (it comes from the index), so it is sanitised, and
+        // an existing file is never overwritten: a second pick gets " (2)".
+        const base = safeSubtitleBase(row.filename, row.label);
+        let outPath = path.join(config.downloadDir, `${base}.vtt`);
+        for (let n = 2; n < 100; n++) {
+          try {
+            await fs.access(outPath);
+          } catch {
+            break;
+          }
+          outPath = path.join(config.downloadDir, `${base} (${n}).vtt`);
+        }
+        await fs.writeFile(outPath, vtt, { encoding: "utf8", flag: "wx" });
         setNotice(`Subtitle saved: ${outPath}`);
       } catch {
         setNotice("Could not download that subtitle.");
@@ -2944,6 +2965,7 @@ export function App({
       if (torrentPrompt) return; // the torrent privacy warning owns input
       if (keepPrompt) return; // the keep-download prompt owns input
       if (ratePrompt) return; // the like/dislike prompt owns input
+      if (subtitlePrompt) return; // the subtitle list owns input
       if (streamFiles) return; // the file picker owns input
       if (preparing) {
         if (key.escape) cancelPreparing();
@@ -3345,7 +3367,7 @@ export function App({
               title={subtitlePrompt.title}
               view={subtitlePrompt.view}
               onPick={(row) => void downloadSubtitle(row)}
-              onCancel={() => setSubtitlePrompt(null)}
+              onCancel={closeSubtitlePrompt}
             />
           </Box>
         ) : null}

@@ -40,6 +40,27 @@ describe("SubtitlePrompt", () => {
     expect(second.onPick).toHaveBeenCalledWith(ROWS[1]);
   });
 
+  it("shows a window of the list, keeping the cursor row and the key hints on screen", async () => {
+    const many: SubtitleRow[] = Array.from({ length: 30 }, (_, i) => ({
+      id: `id${i}`,
+      label: `Lang${i}`,
+      filename: `f${i}.srt`,
+      preferred: false,
+    }));
+    const { lastFrame, stdin } = setup({ kind: "results", rows: many });
+    expect(lastFrame()).toContain("Lang0");
+    expect(lastFrame()).not.toContain("Lang29");
+    expect(lastFrame()).toContain("1 of 30");
+    expect(lastFrame()).toContain("esc cancel");
+    for (let i = 0; i < 20; i++) {
+      stdin.write("\u001B[B");
+      await flush();
+    }
+    expect(lastFrame()).toContain("Lang20");
+    expect(lastFrame()).not.toContain("Lang0 ");
+    expect(lastFrame()).toContain("21 of 30");
+  });
+
   it("cancels on escape", async () => {
     const { stdin, onCancel } = setup({ kind: "results", rows: ROWS });
     stdin.write("\u001B");

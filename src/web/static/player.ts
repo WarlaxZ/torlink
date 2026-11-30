@@ -204,6 +204,10 @@ let subtitleReleaseName = "";
 let subtitleHasRenderable = true;
 /** The <video> a picked subtitle is attached to. */
 let subtitleVideo: HTMLVideoElement | null = null;
+/** Set once .info has decided the file plays in the browser (a video will exist). */
+let subtitleStageReady = false;
+/** The <track> and blob URL of the last searched-for subtitle, replaced on the next pick. */
+let searchedTrack: { el: HTMLTrackElement; url: string } | null = null;
 /** True once the "Find subtitles" button has been added, so the two callers
  *  (.info and .files, which land in either order) do not add it twice. */
 let subtitleButtonOffered = false;
@@ -319,16 +323,19 @@ async function attachSubtitle(id: string, label: string, language: string): Prom
       track.label = label;
       track.srclang = language;
       // Picking a second result replaces the first rather than stacking two sets
-      // of captions on screen.
-      for (const old of Array.from(subtitleVideo.textTracks)) old.mode = "disabled";
-      subtitleVideo.append(track);
-      // Select the new track so the subtitles appear at once. The track list is
-      // live; the one we just appended is the last one.
-      const tracks = subtitleVideo.textTracks;
-      if (tracks.length > 0) {
-        tracks[tracks.length - 1]!.mode = "showing";
+      // of captions on screen. Only the previous SEARCHED track goes: the file's
+      // own subtitle tracks are the user's to switch in the video menu.
+      if (searchedTrack) {
+        searchedTrack.el.remove();
+        URL.revokeObjectURL(searchedTrack.url);
       }
+      subtitleVideo.append(track);
+      searchedTrack = { el: track, url };
+      // Select the new track so the subtitles appear at once.
+      track.track.mode = "showing";
       hideNotice();
+    } else {
+      URL.revokeObjectURL(url);
     }
   } catch {
     showNotice("Could not load that subtitle.", { persist: true });
@@ -347,6 +354,8 @@ async function attachSubtitle(id: string, label: string, language: string): Prom
  */
 function maybeOfferSubtitleSearch(): void {
   if (subtitleButtonOffered) return;
+  // Not until .info has said whether the file plays here and has subtitles of its own.
+  if (!subtitleStageReady) return;
   if (!shouldOfferSubtitleSearch(subtitlesConfigured, subtitleHasRenderable, subtitleReleaseName)) {
     return;
   }
@@ -1031,8 +1040,11 @@ async function render(): Promise<void> {
   // answer for a page that cannot yet name the release.
   const hasRenderableSubs = (info?.subtitles.files ?? []).some((f) => f.renderable);
   subtitleHasRenderable = hasRenderableSubs;
-  maybeOfferSubtitleSearch();
   const chosen = chooseSource(info, target.filename);
+  // Only a file that will play here has a video to attach a subtitle to; on the
+  // "needs a real player" card the button would search, download, and show nothing.
+  subtitleStageReady = chosen.rung !== "card";
+  maybeOfferSubtitleSearch();
   if (chosen.rung === "card") {
     showFallback(chosen.reason ?? "container", target.filename, info?.facts, info);
     return;

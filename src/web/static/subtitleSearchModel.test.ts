@@ -61,6 +61,16 @@ describe("shouldOfferSubtitleSearch", () => {
   });
 });
 
+describe("shouldOfferSubtitleSearch for a season pack", () => {
+  it("does not offer a search for a season with no episode (subtitles are per episode)", () => {
+    expect(shouldOfferSubtitleSearch(true, false, "Harrowgate.S03.1080p.WEB-DL")).toBe(false);
+  });
+
+  it("does offer one for a single episode", () => {
+    expect(shouldOfferSubtitleSearch(true, false, "Harrowgate.S03E02.1080p.WEB-DL")).toBe(true);
+  });
+});
+
 describe("subtitleResultRows", () => {
   it("maps hits to rows, marking the English one preferred", () => {
     const res: SubtitleSearchResponse = {

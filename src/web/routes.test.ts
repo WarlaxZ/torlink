@@ -4823,6 +4823,46 @@ describe("subtitle routes", () => {
     expect(res.status).toBe(404);
   });
 
+  it("download converts the fetched SRT to WebVTT", async () => {
+    const res = await handleWebApi(
+      deps({
+        loadConfigImpl: withConfig({}),
+        resolveSubtitleDownloadImpl: async () => ({ ok: true as const, url: "https://subs5.strem.io/a/file/1" }),
+        fetchSubtitleBytesImpl: async () => ({
+          ok: true as const,
+          bytes: new TextEncoder().encode("1\n00:00:01,000 --> 00:00:02,000\nHello\n"),
+        }),
+      }),
+      "GET",
+      "/api/subtitles/download",
+      new URLSearchParams({ id: "https://subs5.strem.io/a/file/1" }),
+      undefined,
+      "",
+    );
+    expect(res.status).toBe(200);
+    expect(res.headers?.["Content-Type"]).toContain("text/vtt");
+    expect(res.text).toContain("WEBVTT");
+    expect(res.text).toContain("00:00:01.000 --> 00:00:02.000");
+  });
+
+  it("download maps an oversized subtitle to 413 and other failures to 502", async () => {
+    const run = async (error: string) =>
+      handleWebApi(
+        deps({
+          loadConfigImpl: withConfig({}),
+          resolveSubtitleDownloadImpl: async () => ({ ok: true as const, url: "https://subs5.strem.io/a/file/1" }),
+          fetchSubtitleBytesImpl: async () => ({ ok: false as const, error }),
+        }),
+        "GET",
+        "/api/subtitles/download",
+        new URLSearchParams({ id: "x" }),
+        undefined,
+        "",
+      );
+    expect((await run("subtitle too large")).status).toBe(413);
+    expect((await run("could not fetch subtitle")).status).toBe(502);
+  });
+
   it("download requires an id", async () => {
     const res = await handleWebApi(deps(), "GET", "/api/subtitles/download", NO_QUERY, undefined, "");
     expect(res.status).toBe(400);

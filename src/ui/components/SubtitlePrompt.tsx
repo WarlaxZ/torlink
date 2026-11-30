@@ -1,7 +1,10 @@
 import { useState } from "react";
 import { Box, Text, useInput } from "ink";
 import { Panel } from "./Panel";
-import { wrapStep } from "../move";
+import { windowStart, wrapStep } from "../move";
+
+/** Rows shown at once: the list scrolls so the panel and its hints always fit. */
+const VISIBLE_ROWS = 8;
 import { COLOR, ICON } from "../theme";
 
 /** One subtitle a search returned, as the prompt draws it. */
@@ -42,6 +45,7 @@ export function SubtitlePrompt({ width, title, view, onPick, onCancel }: Subtitl
   const [cursor, setCursor] = useState(0);
   const rows = view.kind === "results" ? view.rows : [];
   const clamped = Math.min(cursor, Math.max(0, rows.length - 1));
+  const start = windowStart(clamped, rows.length, VISIBLE_ROWS);
 
   useInput(
     (input, key) => {
@@ -67,7 +71,8 @@ export function SubtitlePrompt({ width, title, view, onPick, onCancel }: Subtitl
         {view.kind === "error" && <Text color={COLOR.bad}>{view.message}</Text>}
         {view.kind === "empty" && <Text dimColor>No subtitles found.</Text>}
         {view.kind === "results" &&
-          rows.map((row, i) => {
+          rows.slice(start, start + VISIBLE_ROWS).map((row, k) => {
+            const i = start + k;
             const selected = i === clamped;
             return (
               <Box key={row.id}>
@@ -80,6 +85,9 @@ export function SubtitlePrompt({ width, title, view, onPick, onCancel }: Subtitl
               </Box>
             );
           })}
+        {view.kind === "results" && rows.length > VISIBLE_ROWS && (
+          <Text dimColor>{`  ${clamped + 1} of ${rows.length}`}</Text>
+        )}
       </Panel>
       <Box marginTop={1}>
         {view.kind === "results" ? (
